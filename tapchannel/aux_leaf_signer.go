@@ -24,7 +24,6 @@ import (
 	"github.com/lightninglabs/taproot-assets/vm"
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/input"
-	"github.com/lightningnetwork/lnd/lntypes"
 	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/lightningnetwork/lnd/lnwallet/btcwallet"
 	"github.com/lightningnetwork/lnd/lnwire"
@@ -243,8 +242,12 @@ func VerifySecondLevelSigs(chainParams *address.ChainParams,
 			verifyJobs[idx].BaseAuxJob,
 		)
 		if err != nil {
-			return fmt.Errorf("error verifying second level sig: "+
-				"%w", err)
+			return fmt.Errorf("error verifying second "+
+				"level sig (idx=%d htlcIdx=%d "+
+				"incoming=%v whoseCommit=%v): %w",
+				idx, verifyJob.HTLC.HtlcIndex,
+				verifyJob.Incoming,
+				verifyJob.WhoseCommit, err)
 		}
 	}
 
@@ -369,11 +372,14 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 	keyRing lnwallet.CommitmentKeyRing, sigs []*cmsg.AssetSig,
 	htlcOutputs []*cmsg.AssetOutput, baseJob lnwallet.BaseAuxJob) error {
 
-	// If we're validating a signature for an outgoing HTLC, then it's an
-	// outgoing HTLC for the remote party, so we'll need to sign it with the
-	// proper lock time.
+	// Determine the timeout. If explicit timeout is set (revocation
+	// verification), use it. Otherwise derive from Incoming.
 	var htlcTimeout fn.Option[uint32]
-	if !baseJob.Incoming {
+	if v, err := baseJob.HtlcTimeout.UnwrapOrErr(
+		fmt.Errorf("no timeout"),
+	); err == nil {
+		htlcTimeout = fn.Some(v)
+	} else if !baseJob.Incoming {
 		htlcTimeout = fn.Some(baseJob.HTLC.Timeout)
 	}
 
@@ -432,8 +438,10 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 				"verify second level: %w", err)
 		}
 
+		wsToSign := htlcScript.WitnessScriptToSign()
+
 		leafToVerify := txscript.TapLeaf{
-			Script:      htlcScript.WitnessScriptToSign(),
+			Script:      wsToSign,
 			LeafVersion: txscript.BaseLeafVersion,
 		}
 		validator := &schnorrSigValidator{
@@ -588,17 +596,22 @@ func (s *AuxLeafSigner) generateHtlcSignature(chanState lnwallet.AuxChanState,
 	signDesc input.SignDescriptor,
 	baseJob lnwallet.BaseAuxJob) (lnwallet.AuxSigJobResp, error) {
 
-	// If we're generating a signature for an incoming HTLC, then it's an
-	// outgoing HTLC for the remote party, so we'll need to sign it with the
-	// proper lock time.
+	// Determine the timeout for the second-level tx. If an explicit
+	// timeout is set on the job (revocation signing), use it
+	// directly. Otherwise derive from Incoming (normal CommitSig).
 	var htlcTimeout fn.Option[uint32]
-	if baseJob.Incoming {
+	if v, err := baseJob.HtlcTimeout.UnwrapOrErr(
+		fmt.Errorf("no timeout"),
+	); err == nil {
+		htlcTimeout = fn.Some(v)
+	} else if baseJob.Incoming {
 		htlcTimeout = fn.Some(baseJob.HTLC.Timeout)
 	}
 
-	// We are always signing the commitment transaction of the remote party,
-	// which is why we set whoseCommit to remote.
-	const whoseCommit = lntypes.Remote
+	// The job states whose commitment we are signing for. For the
+	// CommitSig flow that is the commitment of the remote party, for the
+	// revocation flow it is our own.
+	whoseCommit := baseJob.WhoseCommit
 
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
 		s.cfg.ChainParams, chanState, whoseCommit, commitTx,
