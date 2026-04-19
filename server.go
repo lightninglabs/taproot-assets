@@ -1085,8 +1085,9 @@ func (s *Server) FetchLeavesFromCommit(chanState lnwl.AuxChanState,
 // from a channel revocation that stores balance + blob information.
 //
 // NOTE: This method is part of the lnwallet.AuxLeafStore interface.
-func (s *Server) FetchLeavesFromRevocation(
-	r *channeldb.RevocationLog) lfn.Result[lnwl.CommitDiffAuxResult] {
+func (s *Server) FetchLeavesFromRevocation(r *channeldb.RevocationLog,
+	_ lnwl.AuxChanState, _ lnwl.CommitmentKeyRing,
+	_ *wire.MsgTx) lfn.Result[lnwl.CommitDiffAuxResult] {
 
 	srvrLog.Debugf("FetchLeavesFromRevocation called, ourBalance=%v, "+
 		"teirBalance=%v, numHtlcs=%d", r.OurBalance, r.TheirBalance,
