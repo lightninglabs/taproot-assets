@@ -7,12 +7,11 @@ import (
 	"crypto/rand"
 	"fmt"
 	"slices"
-	"testing"
 
-	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/taproot-assets/itest"
 	"github.com/lightninglabs/taproot-assets/proof"
+	"github.com/lightninglabs/taproot-assets/taprpc"
 	"github.com/lightninglabs/taproot-assets/taprpc/mintrpc"
 	"github.com/lightningnetwork/lnd/lnrpc"
 	"github.com/lightningnetwork/lnd/lnrpc/invoicesrpc"
@@ -23,15 +22,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testCustomChannelsBtcHtlcSecondLevelBatch tests that the second level
-// success transactions of an asset HTLC and a BTC-only HTLC on the same local
-// commitment can be swept in one batch. Carol pays two asset hold invoices
-// and one plain BTC hold invoice of Dave over their asset channel. Dave force
-// closes and settles one asset invoice and the BTC one, so lnd batches both
-// second level success transactions, which share a deadline. The plain
-// second level output of the BTC-only HTLC needs an exclusion proof in the
-// proofs of the asset sweep, or the batch is never published and Carol times
-// out the settled HTLCs instead.
+// testCustomChannelsBtcHtlcSecondLevelBatch tests that an asset HTLC and a
+// BTC-only HTLC on the same local commitment can both be claimed through the
+// second level. Carol pays two asset hold invoices and one plain BTC hold
+// invoice of Dave over their asset channel. Dave force closes and settles one
+// asset invoice and the BTC one.
+//
+// With deterministic HTLCs lnd doesn't batch the two second level success
+// transactions, which share a deadline, into one sweep: each of them is
+// pre-signed and published as it is, with its own CPFP anchor. Both have to
+// confirm and both second level outputs have to be swept, or Carol times out
+// the settled HTLCs instead.
 func testCustomChannelsBtcHtlcSecondLevelBatch(ctx context.Context,
 	net *itest.IntegratedNetworkHarness, t *ccHarnessTest) {
 
@@ -123,20 +124,27 @@ func testCustomChannelsBtcHtlcSecondLevelBatch(ctx context.Context,
 	settleInvoice(t.t, dave, settledAsset.preimage)
 	settleInvoice(t.t, dave, btcPreimage)
 
-	assertNumPendingSweeps(
-		t.t, dave,
-		walletrpc.WitnessType_TAPROOT_HTLC_ACCEPTED_LOCAL_SUCCESS, 2,
-	)
+	// Dave publishes the pre-signed second level success transaction of
+	// each of the two HTLCs. They show up one after the other, so we mine
+	// until both have confirmed.
+	var successTxs []*wire.MsgTx
+	err = wait.NoError(func() error {
+		block := mineBlocks(t, net, 1, 0)[0]
+		successTxs = append(successTxs, preSignedSecondLevelTxs(
+			block.Transactions[1:], *closeTxid, false,
+		)...)
 
-	// The sweeper batches both second level transactions into one sweep
-	// transaction.
-	sweepTx := mineCommitSpend(t, net, *closeTxid, 2)
-	t.Logf("Dave second level sweep %v", sweepTx.TxHash())
+		if len(successTxs) < 2 {
+			return fmt.Errorf("want 2 second level success txs, "+
+				"have %d", len(successTxs))
+		}
 
-	// Dave's tapd registered the sweep with valid proofs.
-	locateAssetTransfers(t.t, dave, sweepTx.TxHash())
+		return nil
+	}, wait.DefaultTimeout)
+	require.NoError(t.t, err)
+	require.Len(t.t, successTxs, 2)
 
-	// Carol learns both preimages from the sweep, so her payments succeed.
+	// Carol learns both preimages from them, so her payments succeed.
 	assertPaymentSucceeded(t, carol, settledAsset.preimage.Hash())
 	assertPaymentSucceeded(t, carol, btcPayHash)
 
@@ -151,6 +159,31 @@ func testCustomChannelsBtcHtlcSecondLevelBatch(ctx context.Context,
 	mineUntilInvoicesSettled(
 		t, net, dave, settledAsset.payAddr, btcInvoice.PaymentAddr,
 	)
+
+	// Dave's tapd imported the second level transaction of the asset HTLC
+	// with valid proofs. The one of the BTC-only HTLC carries no assets.
+	err = wait.NoError(func() error {
+		var numTransfers int
+		for _, successTx := range successTxs {
+			resp, err := dave.ListTransfers(
+				ctx, &taprpc.ListTransfersRequest{
+					AnchorTxid: successTx.TxHash().String(),
+				},
+			)
+			if err != nil {
+				return err
+			}
+			numTransfers += len(resp.Transfers)
+		}
+
+		if numTransfers != 1 {
+			return fmt.Errorf("want 1 asset transfer for the "+
+				"second level txs, have %d", numTransfers)
+		}
+
+		return nil
+	}, wait.DefaultTimeout)
+	require.NoError(t.t, err)
 }
 
 // mineUntilInvoicesSettled mines blocks, one at a time, until all the
@@ -194,94 +227,6 @@ func mineUntilInvoicesSettled(t *ccHarnessTest,
 	}
 
 	require.NoError(t.t, wait.NoError(settled, ccShortTimeout))
-}
-
-// assertNumPendingSweeps waits until the node's sweeper holds at least the
-// given number of inputs of the given witness type.
-func assertNumPendingSweeps(t *testing.T, node *itest.IntegratedNode,
-	witnessType walletrpc.WitnessType, num int) {
-
-	err := wait.NoError(func() error {
-		pendingSweeps, err := node.WalletKitClient.PendingSweeps(
-			context.Background(),
-			&walletrpc.PendingSweepsRequest{},
-		)
-		if err != nil {
-			return err
-		}
-
-		var found int
-		for _, sweep := range pendingSweeps.PendingSweeps {
-			if sweep.WitnessType == witnessType {
-				found++
-			}
-		}
-		if found < num {
-			return fmt.Errorf("want %d sweeps of type %v, have %d",
-				num, witnessType, found)
-		}
-
-		return nil
-	}, wait.DefaultTimeout)
-	require.NoError(t, err)
-}
-
-// commitSpend returns the first of the given transactions that spends the
-// given number of outputs of the commitment transaction, or nil.
-func commitSpend(txs []*wire.MsgTx, commitTxid chainhash.Hash,
-	numSpends int) *wire.MsgTx {
-
-	for _, tx := range txs {
-		var spends int
-		for _, txIn := range tx.TxIn {
-			if txIn.PreviousOutPoint.Hash == commitTxid {
-				spends++
-			}
-		}
-		if spends == numSpends {
-			return tx
-		}
-	}
-
-	return nil
-}
-
-// mineCommitSpend mines until a block confirms a transaction that spends the
-// given number of outputs of the commitment transaction, and returns it. The
-// transaction is matched by what it spends, as the sweeper may replace it.
-func mineCommitSpend(t *ccHarnessTest, net *itest.IntegratedNetworkHarness,
-	commitTxid chainhash.Hash, numSpends int) *wire.MsgTx {
-
-	block := mineBlocks(t, net, 1, 0)[0]
-	spendTx := commitSpend(block.Transactions, commitTxid, numSpends)
-	if spendTx != nil {
-		return spendTx
-	}
-
-	err := wait.NoError(func() error {
-		var mempool []*wire.MsgTx
-		for _, txid := range net.Miner.GetRawMempool() {
-			tx, err := net.Miner.GetRawTransactionNoAssert(txid)
-			if err != nil {
-				continue
-			}
-			mempool = append(mempool, tx.MsgTx())
-		}
-
-		if commitSpend(mempool, commitTxid, numSpends) == nil {
-			return fmt.Errorf("no mempool tx spends %d outputs "+
-				"of %v", numSpends, commitTxid)
-		}
-
-		return nil
-	}, wait.DefaultTimeout)
-	require.NoError(t.t, err)
-
-	block = mineBlocks(t, net, 1, 0)[0]
-	spendTx = commitSpend(block.Transactions, commitTxid, numSpends)
-	require.NotNil(t.t, spendTx)
-
-	return spendTx
 }
 
 // assertPaymentSucceeded waits for the payment with the given hash to
