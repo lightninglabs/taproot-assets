@@ -27,6 +27,7 @@ func BenchmarkCommitmentBlob(b *testing.B) {
 	com := cmsg.NewCommitment(
 		[]*cmsg.AssetOutput{newOutput()}, nil, outgoing, nil,
 		lnwallet.CommitAuxLeaves{}, false, false, false,
+		cmsg.SigHashAll,
 	)
 
 	b.ReportAllocs()

@@ -1365,8 +1365,7 @@ func ToCommitment(allocations []*tapsend.Allocation,
 
 	return cmsg.NewCommitment(
 		localAssets, remoteAssets, outgoingHtlcs, incomingHtlcs,
-		auxLeaves, stxoFeatures.STXO, stxoFeatures.Spender,
-		stxoFeatures.SplitTreeV1,
+		auxLeaves, stxoFeatures.STXO, stxoFeatures.Spender, cmsg.SigHashAll,
 	), nil
 }
 

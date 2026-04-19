@@ -119,7 +119,7 @@ func TestCommitmentSTXOFeatures(t *testing.T) {
 		commitment := cmsg.NewCommitment(
 			nil, nil, nil, nil, lnwallet.CommitAuxLeaves{},
 			stxoFeatures.STXO, stxoFeatures.Spender,
-			stxoFeatures.SplitTreeV1,
+			stxoFeatures.SplitTreeV1, cmsg.SigHashAll,
 		)
 		require.Equal(
 			t, stxoFeatures, CommitmentSTXOFeatures(commitment),
@@ -134,7 +134,7 @@ func TestCommitmentSTXOFeatures(t *testing.T) {
 	// carries no alt leaves at all.
 	commitment := cmsg.NewCommitment(
 		nil, nil, nil, nil, lnwallet.CommitAuxLeaves{}, false, true,
-		false,
+		false, cmsg.SigHashAll,
 	)
 	require.Equal(t, STXOFeatures{}, CommitmentSTXOFeatures(commitment))
 
@@ -142,7 +142,7 @@ func TestCommitmentSTXOFeatures(t *testing.T) {
 	// STXO flag alone.
 	legacy := cmsg.NewCommitment(
 		nil, nil, nil, nil, lnwallet.CommitAuxLeaves{}, true, true,
-		true,
+		true, cmsg.SigHashAll,
 	)
 	var encoded bytes.Buffer
 	require.NoError(t, legacy.Encode(&encoded))
@@ -241,7 +241,7 @@ func TestLeafCreatorKeepsCommitmentFeatures(t *testing.T) {
 	prevState := cmsg.NewCommitment(
 		nil, []*cmsg.AssetOutput{channel.assetOutput}, nil, nil,
 		lnwallet.CommitAuxLeaves{}, all.STXO, all.Spender,
-		all.SplitTreeV1,
+		all.SplitTreeV1, cmsg.SigHashAll,
 	)
 	var prevBlob bytes.Buffer
 	require.NoError(t, prevState.Encode(&prevBlob))

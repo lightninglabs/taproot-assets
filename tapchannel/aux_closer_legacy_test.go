@@ -77,6 +77,7 @@ func newLegacyCloseTestChannel(t *testing.T) *legacyCloseTestChannel {
 			assetID, 40, remoteProof,
 		)},
 		nil, nil, lnwallet.CommitAuxLeaves{}, false, false, false,
+		tapchannelmsg.SigHashAll,
 	)
 
 	return &legacyCloseTestChannel{

@@ -770,7 +770,7 @@ func newCommitBlobAndLeaves(pendingFunding *pendingAssetFunding,
 	fakePrevState := cmsg.NewCommitment(
 		localAssets, remoteAssets, nil, nil, lnwallet.CommitAuxLeaves{},
 		stxoFeatures.STXO, stxoFeatures.Spender,
-		stxoFeatures.SplitTreeV1,
+		stxoFeatures.SplitTreeV1, cmsg.SigHashAll,
 	)
 
 	// Just like above, we don't have a real HTLC view here, so we'll pass

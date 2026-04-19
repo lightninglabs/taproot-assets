@@ -94,7 +94,7 @@ func newSecondLevelCsvSetup(t *testing.T) *secondLevelCsvSetup {
 	outgoingHtlcs[htlcIndex] = htlcOutputs
 	com := cmsg.NewCommitment(
 		nil, nil, outgoingHtlcs, nil, lnwallet.CommitAuxLeaves{}, false,
-		false, false,
+		false, false, cmsg.SigHashAll,
 	)
 
 	return &secondLevelCsvSetup{

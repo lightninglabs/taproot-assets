@@ -106,6 +106,7 @@ func TestPlainChannelRequestsBypassParkedResolver(t *testing.T) {
 	commit := cmsg.NewCommitment(
 		nil, []*cmsg.AssetOutput{channel.assetOutput}, nil, nil,
 		lnwallet.CommitAuxLeaves{}, false, false, false,
+		cmsg.SigHashAll,
 	)
 	fundingProof := channel.fundingProof
 	funding := cmsg.NewOpenChannel(

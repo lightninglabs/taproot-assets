@@ -105,6 +105,7 @@ func newSighashTestSetup(t *testing.T, incoming bool,
 	com := cmsg.NewCommitment(
 		nil, nil, outgoingHtlcs, incomingHtlcs,
 		lnwallet.CommitAuxLeaves{}, false, false, false,
+		cmsg.SigHashAll,
 	)
 
 	return &sighashTestSetup{
