@@ -171,7 +171,7 @@ func (s *sighashTestSetup) secondLevelPackets(
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
 		testChainParams, chanState, lntypes.Local, s.commitTx,
 		s.keyRing, s.htlcOutputs, s.baseJob(), htlcTimeout,
-		s.htlcIndex,
+		s.htlcIndex, false,
 	)
 	require.NoError(t, err)
 	require.Len(t, vPackets, len(s.htlcOutputs))

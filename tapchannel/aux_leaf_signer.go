@@ -24,6 +24,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/vm"
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/input"
+	"github.com/lightningnetwork/lnd/lntypes"
 	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/lightningnetwork/lnd/lnwallet/btcwallet"
 	"github.com/lightningnetwork/lnd/lnwire"
@@ -383,13 +384,16 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 		htlcTimeout = fn.Some(baseJob.HTLC.Timeout)
 	}
 
-	// We are always verifying the signature of the remote party, which
-	// are for our commitment transaction.
-	const whoseCommit = lntypes.Local
+	// The job states whose commitment the signature is for. For the
+	// CommitSig flow that is ours, as we verify the signatures of the
+	// remote party. For the revocation flow it is the commitment of the
+	// remote party.
+	whoseCommit := baseJob.WhoseCommit
 
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
 		chainParams, chanState, whoseCommit, commitTx, baseJob.KeyRing,
 		htlcOutputs, baseJob, htlcTimeout, baseJob.HTLC.HtlcIndex,
+		sigHashDefaultFromCommitBlob(baseJob.CommitBlob),
 	)
 	if err != nil {
 		return fmt.Errorf("error generating second level packets: %w",
@@ -617,6 +621,7 @@ func (s *AuxLeafSigner) generateHtlcSignature(chanState lnwallet.AuxChanState,
 		s.cfg.ChainParams, chanState, whoseCommit, commitTx,
 		baseJob.KeyRing, htlcOutputs, baseJob, htlcTimeout,
 		baseJob.HTLC.HtlcIndex,
+		sigHashDefaultFromCommitBlob(baseJob.CommitBlob),
 	)
 	if err != nil {
 		return lnwallet.AuxSigJobResp{}, fmt.Errorf("error generating "+
@@ -702,13 +707,13 @@ func htlcSecondLevelPacketsFromCommit(chainParams *address.ChainParams,
 	chanState lnwallet.AuxChanState, whoseCommit lntypes.ChannelParty,
 	commitTx *wire.MsgTx, keyRing lnwallet.CommitmentKeyRing,
 	htlcOutputs []*cmsg.AssetOutput, baseJob lnwallet.BaseAuxJob,
-	htlcTimeout fn.Option[uint32],
-	htlcIndex uint64) ([]*tappsbt.VPacket, error) {
+	htlcTimeout fn.Option[uint32], htlcIndex uint64,
+	addAnchor bool) ([]*tappsbt.VPacket, error) {
 
 	packets, _, err := CreateSecondLevelHtlcPackets(
 		chanState, whoseCommit, commitTx,
 		baseJob.HTLC.Amount.ToSatoshis(), keyRing, chainParams,
-		htlcOutputs, htlcTimeout, htlcIndex,
+		htlcOutputs, htlcTimeout, htlcIndex, addAnchor,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("error creating second level HTLC "+
@@ -716,6 +721,25 @@ func htlcSecondLevelPacketsFromCommit(chainParams *address.ChainParams,
 	}
 
 	return packets, nil
+}
+
+// sigHashDefaultFromCommitBlob extracts the cached DeterministicHTLCs
+// flag from a commitment blob. Returns false when the blob is absent or
+// malformed (the safe default — no anchor on the 2nd-level tx).
+func sigHashDefaultFromCommitBlob(
+	blob lfn.Option[tlv.Blob]) bool {
+
+	raw, err := blob.UnwrapOrErr(fmt.Errorf("no commit blob"))
+	if err != nil {
+		return false
+	}
+
+	c, err := cmsg.DecodeCommitment(raw)
+	if err != nil {
+		return false
+	}
+
+	return c.SigHashDefault.Val
 }
 
 // schnorrSigValidator validates a single Schnorr signature against the given

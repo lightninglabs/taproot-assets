@@ -886,6 +886,7 @@ func secondLevelAnchor(t *testing.T, keyRing lnwallet.CommitmentKeyRing,
 	allocs, err := createSecondLevelHtlcAllocations(
 		secondLevelChanType, true, nil, 50_000, secondLevelCsvDelay,
 		keyRing, fn.Some[uint32](3), fn.Some[uint32](500), htlcIdx,
+		false,
 	)
 	require.NoError(t, err)
 	require.Len(t, allocs, 1)
