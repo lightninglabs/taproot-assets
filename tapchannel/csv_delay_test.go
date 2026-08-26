@@ -218,8 +218,10 @@ func secondLevelVerifyJob(s *secondLevelCsvSetup,
 				HtlcIndex: s.htlcIndex,
 				EntryType: lnwallet.Add,
 			},
-			Incoming:   false,
-			CommitBlob: lfn.Some(s.commitBlob),
+			Incoming:    false,
+			CommitBlob:  lfn.Some(s.commitBlob),
+			WhoseCommit: lntypes.Local,
+			HtlcTimeout: lfn.Some(s.timeout),
 		},
 	}
 }

@@ -142,6 +142,13 @@ func newSighashHtlcOutput(t *testing.T,
 
 // baseJob returns the aux job descriptor matching the fixture.
 func (s *sighashTestSetup) baseJob() lnwallet.BaseAuxJob {
+	// The job states the commitment the signature is for and the timeout
+	// of the second-level path, like lnd does for the CommitSig flow.
+	var htlcTimeout lfn.Option[uint32]
+	if !s.incoming {
+		htlcTimeout = lfn.Some(s.timeout)
+	}
+
 	return lnwallet.BaseAuxJob{
 		KeyRing: s.keyRing,
 		HTLC: lnwallet.AuxHtlcDescriptor{
@@ -151,8 +158,10 @@ func (s *sighashTestSetup) baseJob() lnwallet.BaseAuxJob {
 			HtlcIndex: s.htlcIndex,
 			EntryType: lnwallet.Add,
 		},
-		Incoming:   s.incoming,
-		CommitBlob: lfn.Some(s.commitBlob),
+		Incoming:    s.incoming,
+		CommitBlob:  lfn.Some(s.commitBlob),
+		WhoseCommit: lntypes.Local,
+		HtlcTimeout: htlcTimeout,
 	}
 }
 
