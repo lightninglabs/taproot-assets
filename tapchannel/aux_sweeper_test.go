@@ -911,8 +911,7 @@ func btcOnlySecondLevelTx(t *testing.T,
 	successTx, err := lnwallet.CreateHtlcSuccessTx(
 		secondLevelChanType, true, test.RandOp(t), 20_000,
 		secondLevelCsvDelay, 0, keyRing.RevocationKey,
-		keyRing.ToLocalKey, lfn.None[txscript.TapLeaf](),
-		htlcSigHashDefault,
+		keyRing.ToLocalKey, lfn.None[txscript.TapLeaf](), false,
 	)
 	require.NoError(t, err)
 
