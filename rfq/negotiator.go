@@ -434,14 +434,15 @@ func (n *Negotiator) HandleIncomingQuoteRequest(ctx context.Context,
 					return
 				}
 
-				status := checkAllConstraints(
-					request, assetRate.Rate, fillAmount,
+				status := CheckConstraints(
+					request.Constraints(), assetRate.Rate,
+					fillAmount,
 				)
 				if status != ValidAcceptQuoteRespStatus {
 					msg := rfqmsg.NewReject(
 						request.MsgPeer(),
 						request.MsgID(),
-						rejectForStatus(status),
+						RejectForStatus(status),
 					)
 					sendOutgoingMsg(msg)
 					return
