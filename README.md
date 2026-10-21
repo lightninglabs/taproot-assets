@@ -79,7 +79,7 @@ $ make install tags="signrpc walletrpc chainrpc invoicesrpc"
 ### From Source
 
 Compile Taproot Assets from source by cloning this repository.
-[Go version 1.24](https://go.dev/dl/) or higher is required.
+[Go version 1.27.3](https://go.dev/dl/) or higher is required.
 
 ```shell
 $ git clone https://github.com/lightninglabs/taproot-assets.git
