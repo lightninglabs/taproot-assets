@@ -40,6 +40,13 @@ const (
 	// for proof files written before the index existed. Proof files are
 	// recursive values, so this cannot be expressed as portable SQL.
 	Migration72BackfillProofProvenance = 72
+
+	// Migration75UniverseAssetLeafKeys is the version of the programmatic
+	// migration that keys universe leaves by asset ID and folds grouped
+	// assets' asset ID universes into their group universes. The leaf
+	// keys hash data decoded from the stored proofs, so this cannot be
+	// expressed as portable SQL.
+	Migration75UniverseAssetLeafKeys = 75
 )
 
 // programmaticMigration is a function type for a function that performs a
@@ -59,6 +66,8 @@ var (
 		Migration65BackfillEventKeys: backfillSupplyUpdateEventKeys,
 
 		Migration72BackfillProofProvenance: backfillProofProvenance,
+
+		Migration75UniverseAssetLeafKeys: migrateUniverseLeafKeys,
 	}
 )
 

@@ -1,0 +1,3 @@
+-- The re-keyed universe trees can't be restored to their previous keys.
+-- Rolling this version back only makes its programmatic migration eligible to
+-- run again.
