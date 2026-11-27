@@ -1,0 +1,3 @@
+-- The associated programmatic migration keys every issuance and transfer
+-- universe leaf by its asset ID, and folds grouped assets' asset ID universes
+-- into their group universes.
