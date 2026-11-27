@@ -16,6 +16,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/taprpc"
 	"github.com/lightninglabs/taproot-assets/taprpc/mintrpc"
 	unirpc "github.com/lightninglabs/taproot-assets/taprpc/universerpc"
+	"github.com/lightninglabs/taproot-assets/universe"
 	"github.com/lightningnetwork/lnd/lntest/miner"
 	"github.com/lightningnetwork/lnd/lntest/wait"
 	"github.com/stretchr/testify/require"
@@ -324,7 +325,8 @@ func testCollectibleGroupSend(t *harnessTest) {
 	mintOutpoint := collectibleAnchor.ChainAnchor.AnchorOutpoint
 	uniKeys, err := t.tapd.AssetLeafKeys(
 		ctxb, &unirpc.AssetLeafKeysRequest{
-			Id: &collectUniID,
+			Id:          &collectUniID,
+			TreeVersion: universe.TreeVersion,
 		},
 	)
 	require.NoError(t.t, err)
