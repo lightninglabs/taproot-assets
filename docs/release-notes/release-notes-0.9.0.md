@@ -445,6 +445,18 @@
   invoice. A request that combines it with `rfq_id`, a keysend payment
   or first-hop custom records is rejected.
 
+* [PR#2402](https://github.com/lightninglabs/taproot-assets/pull/2402)
+  `AssetKey` gains `asset_id` and `asset_id_str`, and leaf keys in
+  responses carry the asset ID. A query whose key omits the asset ID
+  names a leaf only if it's the only leaf at the outpoint and script key.
+  `InfoResponse`, `AssetLeafKeysRequest` and `SyncDeltaRequest` gain a
+  `tree_version` field. Proof query and insert responses name the
+  universe that holds the proof. Proof queries, inserts and leaf
+  deletions that name an asset's ID universe refuse a key or proof of
+  another asset. `DeleteAssetLeaf` resolves a grouped asset's ID universe
+  to its group universe, and refuses a key without an asset ID that
+  matches several leaves.
+
 ## tapcli Updates
 
 ## Config Changes
@@ -527,6 +539,22 @@
   replaces `Insecure`, `SkipTlsVerify` and `TLSPathServer` with `TLS`,
   and `tapcustody.Config` replaces `MboxInsecure` with `MboxTLS`.
 
+* [Universe leaves are keyed by asset
+  ID](https://github.com/lightninglabs/taproot-assets/issues/2381).
+  Every issuance and transfer universe keys a leaf by its outpoint, script
+  key and asset ID, so grouped assets at one outpoint and script key have
+  separate leaves. A grouped asset's proofs are held only by its group
+  universe: an insert or query that names the asset's ID universe is
+  answered from the group universe. The universe server reports tree
+  version 1 in `Info` and refuses `AssetLeafKeys` and `SyncDelta`
+  requests that don't set `tree_version` to 1. Nodes only sync with
+  universe servers that report tree version 1. Older nodes can still send
+  and receive proofs of assets they already hold through a v0.9.0 proof
+  courier, but can't sync with a v0.9.0 universe server. In particular,
+  they can't look up an asset they haven't seen before, so creating an
+  address for it or funding an asset channel with it fails until they
+  upgrade.
+
 ## Performance Improvements
 
 ## Deprecations
@@ -543,6 +571,15 @@
   asserts the swept assets remain spendable.
 
 ## Database
+
+* [Migrations 74 and
+  75](https://github.com/lightninglabs/taproot-assets/issues/2381)
+  key universe leaves by asset ID. Migration 74 identifies a universe leaf
+  row by its namespace and tree key. Migration 75 rebuilds every issuance
+  and transfer universe tree with asset ID leaf keys, merges each grouped
+  asset's asset ID universe into its group universe, and rebuilds both
+  multiverse trees. It runs once at startup, and takes longer on large
+  universe servers.
 
 * [PR#2287](https://github.com/lightninglabs/taproot-assets/pull/2287)
   adds database migration 69, an opaque per-site match key and a
