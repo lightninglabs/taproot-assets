@@ -165,6 +165,34 @@ func runWithCompatHarness(t *testing.T, scenario func(context.Context,
 	scenario(ctxt, net, ht)
 }
 
+// importIssuanceProof inserts the proofs of the given asset, as held by src,
+// into the universe of dst.
+func importIssuanceProof(t *testing.T, src, dst *itest.IntegratedNode,
+	a *taprpc.Asset) {
+
+	t.Helper()
+
+	ctx := context.Background()
+	proofFile, err := asTapd(src).ExportProof(
+		ctx, &taprpc.ExportProofRequest{
+			AssetId:   a.AssetGenesis.AssetId,
+			ScriptKey: a.ScriptKey,
+		},
+	)
+	require.NoError(t, err)
+
+	resp, err := asTapd(dst).UnpackProofFile(
+		ctx, &taprpc.UnpackProofFileRequest{
+			RawProofFile: proofFile.RawProofFile,
+		},
+	)
+	require.NoError(t, err)
+
+	for _, rawProof := range resp.RawProofs {
+		itest.InsertProofIntoUniverse(t, asTapd(dst), rawProof)
+	}
+}
+
 // runBackwardsCompatLifecycle exercises the core lifecycle of an asset channel
 // between a node running a pinned historical binary (Charlie) and a node
 // running the current build (Dave). To cover both on-chain close paths
@@ -230,8 +258,11 @@ func runBackwardsCompatLifecycle(ctx context.Context,
 	cents := mintedAssets[0]
 	assetID := cents.AssetGenesis.AssetId
 
-	t.Logf("Minted %d cents, syncing universes...", cents.Amount)
-	syncUniverses(t.t, charlie, dave)
+	// The current build doesn't sync universes with an older one, so Dave
+	// imports the asset's issuance proof from Charlie instead.
+	t.Logf("Minted %d cents, importing its issuance proof...",
+		cents.Amount)
+	importIssuanceProof(t.t, charlie, dave, cents)
 
 	// ----------------------------------------------------------------
 	// Cycle 1: fund -> bidirectional payments -> cooperative close.

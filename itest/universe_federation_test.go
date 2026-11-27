@@ -6,6 +6,7 @@ import (
 
 	"github.com/lightninglabs/taproot-assets/taprpc/mintrpc"
 	unirpc "github.com/lightninglabs/taproot-assets/taprpc/universerpc"
+	"github.com/lightninglabs/taproot-assets/universe"
 	"github.com/lightningnetwork/lnd/lntest/wait"
 	"github.com/stretchr/testify/require"
 )
@@ -158,7 +159,9 @@ func testDeleteUniverseAfterFedSync(t *harnessTest) {
 
 	// Verify the root is gone.
 	roots, err := bob.AssetRoots(
-		ctx, &unirpc.AssetRootRequest{},
+		ctx, &unirpc.AssetRootRequest{
+			TreeVersion: universe.TreeVersion,
+		},
 	)
 	require.NoError(t.t, err)
 	require.Len(t.t, roots.UniverseRoots, 0)

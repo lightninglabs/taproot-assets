@@ -242,7 +242,10 @@ type MultiverseRootRequest struct {
 	// none are specified, then all known universes of the given proof type are
 	// included. NOTE: The proof type within the IDs must either be unspecified
 	// or match the proof type above.
-	SpecificIds   []*ID `protobuf:"bytes,2,rep,name=specific_ids,json=specificIds,proto3" json:"specific_ids,omitempty"`
+	SpecificIds []*ID `protobuf:"bytes,2,rep,name=specific_ids,json=specificIds,proto3" json:"specific_ids,omitempty"`
+	// The universe tree version the caller compares against. A server that
+	// serves tree version 1 rejects requests that don't set it.
+	TreeVersion   uint32 `protobuf:"varint,3,opt,name=tree_version,json=treeVersion,proto3" json:"tree_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -289,6 +292,13 @@ func (x *MultiverseRootRequest) GetSpecificIds() []*ID {
 		return x.SpecificIds
 	}
 	return nil
+}
+
+func (x *MultiverseRootRequest) GetTreeVersion() uint32 {
+	if x != nil {
+		return x.TreeVersion
+	}
+	return 0
 }
 
 type MultiverseRootResponse struct {
@@ -346,7 +356,10 @@ type AssetRootRequest struct {
 	// The length limit for the page.
 	Limit int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
 	// The direction of the page.
-	Direction     taprpc.SortDirection `protobuf:"varint,4,opt,name=direction,proto3,enum=taprpc.SortDirection" json:"direction,omitempty"`
+	Direction taprpc.SortDirection `protobuf:"varint,4,opt,name=direction,proto3,enum=taprpc.SortDirection" json:"direction,omitempty"`
+	// The universe tree version the caller compares against. A server that
+	// serves tree version 1 rejects requests that don't set it.
+	TreeVersion   uint32 `protobuf:"varint,5,opt,name=tree_version,json=treeVersion,proto3" json:"tree_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -407,6 +420,13 @@ func (x *AssetRootRequest) GetDirection() taprpc.SortDirection {
 		return x.Direction
 	}
 	return taprpc.SortDirection(0)
+}
+
+func (x *AssetRootRequest) GetTreeVersion() uint32 {
+	if x != nil {
+		return x.TreeVersion
+	}
+	return 0
 }
 
 type MerkleSumNode struct {
@@ -729,7 +749,10 @@ func (x *AssetRootResponse) GetHasMore() bool {
 type AssetRootQuery struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// An ID value to uniquely identify a Universe root.
-	Id            *ID `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Id *ID `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// The universe tree version the caller compares against. A server that
+	// serves tree version 1 rejects requests that don't set it.
+	TreeVersion   uint32 `protobuf:"varint,2,opt,name=tree_version,json=treeVersion,proto3" json:"tree_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -769,6 +792,13 @@ func (x *AssetRootQuery) GetId() *ID {
 		return x.Id
 	}
 	return nil
+}
+
+func (x *AssetRootQuery) GetTreeVersion() uint32 {
+	if x != nil {
+		return x.TreeVersion
+	}
+	return 0
 }
 
 type QueryRootResponse struct {
@@ -1234,7 +1264,10 @@ type AssetLeafKeysRequest struct {
 	// The length limit for the page.
 	Limit int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
 	// The direction of the page.
-	Direction     taprpc.SortDirection `protobuf:"varint,4,opt,name=direction,proto3,enum=taprpc.SortDirection" json:"direction,omitempty"`
+	Direction taprpc.SortDirection `protobuf:"varint,4,opt,name=direction,proto3,enum=taprpc.SortDirection" json:"direction,omitempty"`
+	// The universe tree version the caller compares against. A server that
+	// serves tree version 1 rejects requests that don't set it.
+	TreeVersion   uint32 `protobuf:"varint,5,opt,name=tree_version,json=treeVersion,proto3" json:"tree_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1297,6 +1330,13 @@ func (x *AssetLeafKeysRequest) GetDirection() taprpc.SortDirection {
 	return taprpc.SortDirection(0)
 }
 
+func (x *AssetLeafKeysRequest) GetTreeVersion() uint32 {
+	if x != nil {
+		return x.TreeVersion
+	}
+	return 0
+}
+
 type AssetLeavesRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The ID of the asset to query for.
@@ -1306,7 +1346,10 @@ type AssetLeavesRequest struct {
 	// The length limit for the page.
 	Limit int32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
 	// The direction of the page.
-	Direction     taprpc.SortDirection `protobuf:"varint,4,opt,name=direction,proto3,enum=taprpc.SortDirection" json:"direction,omitempty"`
+	Direction taprpc.SortDirection `protobuf:"varint,4,opt,name=direction,proto3,enum=taprpc.SortDirection" json:"direction,omitempty"`
+	// The universe tree version the caller compares against. A server that
+	// serves tree version 1 rejects requests that don't set it.
+	TreeVersion   uint32 `protobuf:"varint,5,opt,name=tree_version,json=treeVersion,proto3" json:"tree_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1367,6 +1410,13 @@ func (x *AssetLeavesRequest) GetDirection() taprpc.SortDirection {
 		return x.Direction
 	}
 	return taprpc.SortDirection(0)
+}
+
+func (x *AssetLeavesRequest) GetTreeVersion() uint32 {
+	if x != nil {
+		return x.TreeVersion
+	}
+	return 0
 }
 
 type AssetLeafEntry struct {
@@ -2024,7 +2074,9 @@ type InfoResponse struct {
 	// A pseudo-random runtime ID for the current instance of the Universe
 	// server, changes with each restart. Mainly used to identify identical
 	// servers when they are exposed under different hostnames/ports.
-	RuntimeId     int64 `protobuf:"varint,1,opt,name=runtime_id,json=runtimeId,proto3" json:"runtime_id,omitempty"`
+	RuntimeId int64 `protobuf:"varint,1,opt,name=runtime_id,json=runtimeId,proto3" json:"runtime_id,omitempty"`
+	// The universe tree version the server serves.
+	TreeVersion   uint32 `protobuf:"varint,2,opt,name=tree_version,json=treeVersion,proto3" json:"tree_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2062,6 +2114,13 @@ func (*InfoResponse) Descriptor() ([]byte, []int) {
 func (x *InfoResponse) GetRuntimeId() int64 {
 	if x != nil {
 		return x.RuntimeId
+	}
+	return 0
+}
+
+func (x *InfoResponse) GetTreeVersion() uint32 {
+	if x != nil {
+		return x.TreeVersion
 	}
 	return 0
 }
@@ -2330,7 +2389,10 @@ type SyncDeltaRequest struct {
 	// respect its response size budget. Callers should page until a
 	// response returns fewer items than requested and latest_seq stops
 	// advancing.
-	PageSize      int32 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	PageSize int32 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// The universe tree version the caller compares against. A server that
+	// serves tree version 1 rejects requests that don't set it.
+	TreeVersion   uint32 `protobuf:"varint,3,opt,name=tree_version,json=treeVersion,proto3" json:"tree_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2375,6 +2437,13 @@ func (x *SyncDeltaRequest) GetSinceSeq() uint64 {
 func (x *SyncDeltaRequest) GetPageSize() int32 {
 	if x != nil {
 		return x.PageSize
+	}
+	return 0
+}
+
+func (x *SyncDeltaRequest) GetTreeVersion() uint32 {
+	if x != nil {
+		return x.TreeVersion
 	}
 	return 0
 }
@@ -5160,18 +5229,20 @@ var File_universerpc_universe_proto protoreflect.FileDescriptor
 
 const file_universerpc_universe_proto_rawDesc = "" +
 	"\n" +
-	"\x1auniverserpc/universe.proto\x12\vuniverserpc\x1a\x0ftapcommon.proto\x1a\x13taprootassets.proto\"\x82\x01\n" +
+	"\x1auniverserpc/universe.proto\x12\vuniverserpc\x1a\x0ftapcommon.proto\x1a\x13taprootassets.proto\"\xa5\x01\n" +
 	"\x15MultiverseRootRequest\x125\n" +
 	"\n" +
 	"proof_type\x18\x01 \x01(\x0e2\x16.universerpc.ProofTypeR\tproofType\x122\n" +
-	"\fspecific_ids\x18\x02 \x03(\v2\x0f.universerpc.IDR\vspecificIds\"]\n" +
+	"\fspecific_ids\x18\x02 \x03(\v2\x0f.universerpc.IDR\vspecificIds\x12!\n" +
+	"\ftree_version\x18\x03 \x01(\rR\vtreeVersion\"]\n" +
 	"\x16MultiverseRootResponse\x12C\n" +
-	"\x0fmultiverse_root\x18\x01 \x01(\v2\x1a.universerpc.MerkleSumNodeR\x0emultiverseRoot\"\xa2\x01\n" +
+	"\x0fmultiverse_root\x18\x01 \x01(\v2\x1a.universerpc.MerkleSumNodeR\x0emultiverseRoot\"\xc5\x01\n" +
 	"\x10AssetRootRequest\x12+\n" +
 	"\x12with_amounts_by_id\x18\x01 \x01(\bR\x0fwithAmountsById\x12\x16\n" +
 	"\x06offset\x18\x02 \x01(\x05R\x06offset\x12\x14\n" +
 	"\x05limit\x18\x03 \x01(\x05R\x05limit\x123\n" +
-	"\tdirection\x18\x04 \x01(\x0e2\x15.taprpc.SortDirectionR\tdirection\"G\n" +
+	"\tdirection\x18\x04 \x01(\x0e2\x15.taprpc.SortDirectionR\tdirection\x12!\n" +
+	"\ftree_version\x18\x05 \x01(\rR\vtreeVersion\"G\n" +
 	"\rMerkleSumNode\x12\x1b\n" +
 	"\troot_hash\x18\x01 \x01(\fR\brootHash\x12\x19\n" +
 	"\broot_sum\x18\x02 \x01(\x03R\arootSum\"\xc7\x01\n" +
@@ -5199,9 +5270,10 @@ const file_universerpc_universe_proto_rawDesc = "" +
 	"\bhas_more\x18\x02 \x01(\bR\ahasMore\x1a[\n" +
 	"\x12UniverseRootsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12/\n" +
-	"\x05value\x18\x02 \x01(\v2\x19.universerpc.UniverseRootR\x05value:\x028\x01\"1\n" +
+	"\x05value\x18\x02 \x01(\v2\x19.universerpc.UniverseRootR\x05value:\x028\x01\"T\n" +
 	"\x0eAssetRootQuery\x12\x1f\n" +
-	"\x02id\x18\x01 \x01(\v2\x0f.universerpc.IDR\x02id\"\x93\x01\n" +
+	"\x02id\x18\x01 \x01(\v2\x0f.universerpc.IDR\x02id\x12!\n" +
+	"\ftree_version\x18\x02 \x01(\rR\vtreeVersion\"\x93\x01\n" +
 	"\x11QueryRootResponse\x12>\n" +
 	"\rissuance_root\x18\x01 \x01(\v2\x19.universerpc.UniverseRootR\fissuanceRoot\x12>\n" +
 	"\rtransfer_root\x18\x02 \x01(\v2\x19.universerpc.UniverseRootR\ftransferRoot\"2\n" +
@@ -5226,17 +5298,19 @@ const file_universerpc_universe_proto_rawDesc = "" +
 	"\boutpointB\f\n" +
 	"\n" +
 	"script_keyB\a\n" +
-	"\x05asset\"\x9a\x01\n" +
+	"\x05asset\"\xbd\x01\n" +
 	"\x14AssetLeafKeysRequest\x12\x1f\n" +
 	"\x02id\x18\x01 \x01(\v2\x0f.universerpc.IDR\x02id\x12\x16\n" +
 	"\x06offset\x18\x02 \x01(\x05R\x06offset\x12\x14\n" +
 	"\x05limit\x18\x03 \x01(\x05R\x05limit\x123\n" +
-	"\tdirection\x18\x04 \x01(\x0e2\x15.taprpc.SortDirectionR\tdirection\"\x98\x01\n" +
+	"\tdirection\x18\x04 \x01(\x0e2\x15.taprpc.SortDirectionR\tdirection\x12!\n" +
+	"\ftree_version\x18\x05 \x01(\rR\vtreeVersion\"\xbb\x01\n" +
 	"\x12AssetLeavesRequest\x12\x1f\n" +
 	"\x02id\x18\x01 \x01(\v2\x0f.universerpc.IDR\x02id\x12\x16\n" +
 	"\x06offset\x18\x02 \x01(\x05R\x06offset\x12\x14\n" +
 	"\x05limit\x18\x03 \x01(\x05R\x05limit\x123\n" +
-	"\tdirection\x18\x04 \x01(\x0e2\x15.taprpc.SortDirectionR\tdirection\"j\n" +
+	"\tdirection\x18\x04 \x01(\x0e2\x15.taprpc.SortDirectionR\tdirection\x12!\n" +
+	"\ftree_version\x18\x05 \x01(\rR\vtreeVersion\"j\n" +
 	"\x0eAssetLeafEntry\x122\n" +
 	"\tasset_key\x18\x01 \x01(\v2\x15.universerpc.AssetKeyR\bassetKey\x12$\n" +
 	"\x0eleaf_node_hash\x18\x02 \x01(\fR\fleafNodeHash\"\xa2\x01\n" +
@@ -5278,10 +5352,11 @@ const file_universerpc_universe_proto_rawDesc = "" +
 	"\x06server\x18\x02 \x01(\v2%.universerpc.UniverseFederationServerR\x06server\"?\n" +
 	"\x11PushProofResponse\x12*\n" +
 	"\x03key\x18\x01 \x01(\v2\x18.universerpc.UniverseKeyR\x03key\"\r\n" +
-	"\vInfoRequest\"-\n" +
+	"\vInfoRequest\"P\n" +
 	"\fInfoResponse\x12\x1d\n" +
 	"\n" +
-	"runtime_id\x18\x01 \x01(\x03R\truntimeId\"-\n" +
+	"runtime_id\x18\x01 \x01(\x03R\truntimeId\x12!\n" +
+	"\ftree_version\x18\x02 \x01(\rR\vtreeVersion\"-\n" +
 	"\n" +
 	"SyncTarget\x12\x1f\n" +
 	"\x02id\x18\x01 \x01(\v2\x0f.universerpc.IDR\x02id\"\xaa\x01\n" +
@@ -5295,10 +5370,11 @@ const file_universerpc_universe_proto_rawDesc = "" +
 	"\x10new_asset_leaves\x18\x03 \x03(\v2\x16.universerpc.AssetLeafR\x0enewAssetLeaves\"\x0e\n" +
 	"\fStatsRequest\"V\n" +
 	"\fSyncResponse\x12F\n" +
-	"\x10synced_universes\x18\x01 \x03(\v2\x1b.universerpc.SyncedUniverseR\x0fsyncedUniverses\"L\n" +
+	"\x10synced_universes\x18\x01 \x03(\v2\x1b.universerpc.SyncedUniverseR\x0fsyncedUniverses\"o\n" +
 	"\x10SyncDeltaRequest\x12\x1b\n" +
 	"\tsince_seq\x18\x01 \x01(\x04R\bsinceSeq\x12\x1b\n" +
-	"\tpage_size\x18\x02 \x01(\x05R\bpageSize\"\xe2\x01\n" +
+	"\tpage_size\x18\x02 \x01(\x05R\bpageSize\x12!\n" +
+	"\ftree_version\x18\x03 \x01(\rR\vtreeVersion\"\xe2\x01\n" +
 	"\rSyncDeltaItem\x120\n" +
 	"\vuniverse_id\x18\x01 \x01(\v2\x0f.universerpc.IDR\n" +
 	"universeId\x12'\n" +

@@ -224,6 +224,10 @@ message MultiverseRootRequest {
     // included. NOTE: The proof type within the IDs must either be unspecified
     // or match the proof type above.
     repeated ID specific_ids = 2;
+
+    // The universe tree version the caller compares against. A server that
+    // serves tree version 1 rejects requests that don't set it.
+    uint32 tree_version = 3;
 }
 
 message MultiverseRootResponse {
@@ -246,6 +250,10 @@ message AssetRootRequest {
     taprpc.SortDirection direction = 4;
 
     // TODO(roasbeef): filter by asset ID, etc?
+
+    // The universe tree version the caller compares against. A server that
+    // serves tree version 1 rejects requests that don't set it.
+    uint32 tree_version = 5;
 }
 
 message MerkleSumNode {
@@ -319,6 +327,10 @@ message AssetRootResponse {
 message AssetRootQuery {
     // An ID value to uniquely identify a Universe root.
     ID id = 1;
+
+    // The universe tree version the caller compares against. A server that
+    // serves tree version 1 rejects requests that don't set it.
+    uint32 tree_version = 2;
 }
 
 message QueryRootResponse {
@@ -392,6 +404,10 @@ message AssetLeafKeysRequest {
 
     // The direction of the page.
     taprpc.SortDirection direction = 4;
+
+    // The universe tree version the caller compares against. A server that
+    // serves tree version 1 rejects requests that don't set it.
+    uint32 tree_version = 5;
 }
 
 message AssetLeavesRequest {
@@ -406,6 +422,10 @@ message AssetLeavesRequest {
 
     // The direction of the page.
     taprpc.SortDirection direction = 4;
+
+    // The universe tree version the caller compares against. A server that
+    // serves tree version 1 rejects requests that don't set it.
+    uint32 tree_version = 5;
 }
 
 message AssetLeafEntry {
@@ -536,6 +556,9 @@ message InfoResponse {
     // server, changes with each restart. Mainly used to identify identical
     // servers when they are exposed under different hostnames/ports.
     int64 runtime_id = 1;
+
+    // The universe tree version the server serves.
+    uint32 tree_version = 2;
 }
 
 enum UniverseSyncMode {
@@ -596,6 +619,10 @@ message SyncDeltaRequest {
     // response returns fewer items than requested and latest_seq stops
     // advancing.
     int32 page_size = 2;
+
+    // The universe tree version the caller compares against. A server that
+    // serves tree version 1 rejects requests that don't set it.
+    uint32 tree_version = 3;
 }
 
 message SyncDeltaItem {

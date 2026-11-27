@@ -362,7 +362,8 @@ func testMintFundSealAssets(t *harnessTest) {
 	require.NoError(t.t, err)
 	collectibleGroupLeaves, err := bobTapd.AssetLeaves(
 		ctx, &unirpc.AssetLeavesRequest{
-			Id: rpcCollectibleGroupUniID,
+			Id:          rpcCollectibleGroupUniID,
+			TreeVersion: universe.TreeVersion,
 		},
 	)
 	require.NoError(t.t, err)

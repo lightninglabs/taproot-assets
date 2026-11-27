@@ -705,7 +705,10 @@ func WaitForMintUniverseLeaves(t *testing.T,
 		assetID := mintedAsset.AssetGenesis.AssetId
 		require.Eventually(t, func() bool {
 			leaves, err := tapClient.AssetLeaves(
-				ctxb, &unirpc.AssetLeavesRequest{Id: uniID},
+				ctxb, &unirpc.AssetLeavesRequest{
+					Id:          uniID,
+					TreeVersion: universe.TreeVersion,
+				},
 			)
 			if err != nil {
 				return false
@@ -769,7 +772,10 @@ func AssertNoMintUniverseLeaves(t *testing.T,
 			}
 
 			leaves, err := tapClient.AssetLeaves(
-				ctxb, &unirpc.AssetLeavesRequest{Id: uniID},
+				ctxb, &unirpc.AssetLeavesRequest{
+					Id:          uniID,
+					TreeVersion: universe.TreeVersion,
+				},
 			)
 			if err != nil {
 				// No leaves at all is the expected shape

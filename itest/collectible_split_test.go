@@ -16,6 +16,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/taprpc"
 	"github.com/lightninglabs/taproot-assets/taprpc/mintrpc"
 	unirpc "github.com/lightninglabs/taproot-assets/taprpc/universerpc"
+	"github.com/lightninglabs/taproot-assets/universe"
 	"github.com/lightningnetwork/lnd/lntest/miner"
 	"github.com/lightningnetwork/lnd/lntest/wait"
 	"github.com/stretchr/testify/require"
@@ -299,7 +300,9 @@ func testCollectibleGroupSend(t *harnessTest) {
 	// The universe tree should reflect the same properties about the batch;
 	// there should be one root with a group key and balance matching what
 	// we asserted previously.
-	uniRoots, err := t.tapd.AssetRoots(ctxb, &unirpc.AssetRootRequest{})
+	uniRoots, err := t.tapd.AssetRoots(ctxb, &unirpc.AssetRootRequest{
+		TreeVersion: universe.TreeVersion,
+	})
 	require.NoError(t.t, err)
 	require.Len(t.t, uniRoots.UniverseRoots, groupCount)
 
@@ -314,7 +317,10 @@ func testCollectibleGroupSend(t *harnessTest) {
 		ProofType: unirpc.ProofType_PROOF_TYPE_ISSUANCE,
 	}
 	uniLeaves, err := t.tapd.AssetLeaves(
-		ctxb, &unirpc.AssetLeavesRequest{Id: &collectUniID},
+		ctxb, &unirpc.AssetLeavesRequest{
+			Id:          &collectUniID,
+			TreeVersion: universe.TreeVersion,
+		},
 	)
 	require.NoError(t.t, err)
 	require.Len(t.t, uniLeaves.Leaves, batchSize)
@@ -324,7 +330,8 @@ func testCollectibleGroupSend(t *harnessTest) {
 	mintOutpoint := collectibleAnchor.ChainAnchor.AnchorOutpoint
 	uniKeys, err := t.tapd.AssetLeafKeys(
 		ctxb, &unirpc.AssetLeafKeysRequest{
-			Id: &collectUniID,
+			Id:          &collectUniID,
+			TreeVersion: universe.TreeVersion,
 		},
 	)
 	require.NoError(t.t, err)

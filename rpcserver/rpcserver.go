@@ -6823,6 +6823,10 @@ func (r *RPCServer) MultiverseRoot(ctx context.Context,
 	req *unirpc.MultiverseRootRequest) (*unirpc.MultiverseRootResponse,
 	error) {
 
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
+	}
+
 	proofType, err := UnmarshalUniProofType(req.ProofType)
 	if err != nil {
 		return nil, fmt.Errorf("invalid req."+
@@ -6905,6 +6909,10 @@ func validatePage(offset, limit int32) error {
 // asset. These roots represent the supply/audit state for each known asset.
 func (r *RPCServer) AssetRoots(ctx context.Context,
 	req *unirpc.AssetRootRequest) (*unirpc.AssetRootResponse, error) {
+
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
+	}
 
 	if err := validatePage(req.Offset, req.Limit); err != nil {
 		return nil, fmt.Errorf("invalid page "+
@@ -7115,6 +7123,10 @@ func UnmarshalUniID(rpcID *unirpc.ID) (universe.Identifier, error) {
 // asset. This asset can be identified by its asset ID or group key.
 func (r *RPCServer) QueryAssetRoots(ctx context.Context,
 	req *unirpc.AssetRootQuery) (*unirpc.QueryRootResponse, error) {
+
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
+	}
 
 	universeID, err := UnmarshalUniID(req.Id)
 	if err != nil {
@@ -7415,6 +7427,10 @@ func (r *RPCServer) AssetLeafKeys(ctx context.Context,
 		return nil, fmt.Errorf("request must be set")
 	}
 
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
+	}
+
 	universeID, err := UnmarshalUniID(req.Id)
 	if err != nil {
 		return nil, fmt.Errorf("unmarshal "+
@@ -7537,6 +7553,10 @@ func (r *RPCServer) AssetLeaves(ctx context.Context,
 
 	if req == nil {
 		return nil, fmt.Errorf("request must be set")
+	}
+
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
 	}
 
 	universeID, err := UnmarshalUniID(req.Id)
@@ -8374,8 +8394,21 @@ func (r *RPCServer) Info(ctx context.Context,
 	_ *unirpc.InfoRequest) (*unirpc.InfoResponse, error) {
 
 	return &unirpc.InfoResponse{
-		RuntimeId: r.cfg.RuntimeID,
+		RuntimeId:   r.cfg.RuntimeID,
+		TreeVersion: universe.TreeVersion,
 	}, nil
+}
+
+// checkTreeVersion returns an error for a request that compares universe
+// trees without naming the tree version this server serves.
+func checkTreeVersion(version uint32) error {
+	if version == universe.TreeVersion {
+		return nil
+	}
+
+	return status.Errorf(codes.FailedPrecondition, "universe tree version "+
+		"%d required, got %d: upgrade the client", universe.TreeVersion,
+		version)
 }
 
 // unmarshalUniverseSyncType maps an RPC universe sync type into a concrete
@@ -8533,6 +8566,10 @@ var syncDeltaByteBudget = 3 * 1024 * 1024
 // not a count of exported items.
 func (r *RPCServer) SyncDelta(ctx context.Context,
 	req *unirpc.SyncDeltaRequest) (*unirpc.SyncDeltaResponse, error) {
+
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
+	}
 
 	pageSize := req.PageSize
 	switch {

@@ -52,6 +52,11 @@ var (
 	ErrMultiversePending = fmt.Errorf("multiverse update pending")
 )
 
+// TreeVersion is the version of the universe trees this node serves and
+// syncs. Version 1 keys each issuance and transfer leaf by its asset ID as well
+// as its outpoint and script key.
+const TreeVersion uint32 = 1
+
 const (
 	// MaxPageSize is the maximum page size that can be used when querying
 	// for asset roots and leaves.

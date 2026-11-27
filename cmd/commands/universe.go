@@ -86,7 +86,8 @@ func multiverseRoot(ctx *cli.Context) error {
 
 	multiverseRoot, err := client.MultiverseRoot(
 		ctxc, &unirpc.MultiverseRootRequest{
-			ProofType: *rpcProofType,
+			ProofType:   *rpcProofType,
+			TreeVersion: universe.TreeVersion,
 		},
 	)
 	if err != nil {
@@ -225,6 +226,7 @@ func universeRoots(ctx *cli.Context) error {
 				WithAmountsById: !ctx.Bool(skipAmountsByIdName),
 				Offset:          int32(ctx.Uint64(offsetName)),
 				Limit:           int32(ctx.Uint64(limitName)),
+				TreeVersion:     universe.TreeVersion,
 			},
 		)
 		if err != nil {
@@ -236,7 +238,8 @@ func universeRoots(ctx *cli.Context) error {
 	}
 
 	rootReq := &unirpc.AssetRootQuery{
-		Id: universeID,
+		Id:          universeID,
+		TreeVersion: universe.TreeVersion,
 	}
 
 	universeRoot, err := client.QueryAssetRoots(ctxc, rootReq)
@@ -374,9 +377,10 @@ func universeKeys(ctx *cli.Context) error {
 	for {
 		tempKeys, err := client.AssetLeafKeys(
 			ctxc, &unirpc.AssetLeafKeysRequest{
-				Id:     universeID,
-				Offset: int32(offset),
-				Limit:  universe.RequestPageSize,
+				Id:          universeID,
+				Offset:      int32(offset),
+				Limit:       universe.RequestPageSize,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 
@@ -442,9 +446,10 @@ func universeLeaves(ctx *cli.Context) error {
 	for {
 		page, err := client.AssetLeaves(
 			ctxc, &unirpc.AssetLeavesRequest{
-				Id:     universeID,
-				Offset: int32(offset),
-				Limit:  universe.RequestPageSize,
+				Id:          universeID,
+				Offset:      int32(offset),
+				Limit:       universe.RequestPageSize,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 		if err != nil {
