@@ -52,7 +52,7 @@ func insertDeltaLeaf(t *testing.T, ctx context.Context,
 	_, _, err := store.UpsertProofLeaf(ctx, u.id, key, &leaf, nil)
 	require.NoError(t, err)
 
-	return key, leaf
+	return universe.NewAssetLeafKey(key, leaf.Asset.ID()), leaf
 }
 
 // TestMultiverseFetchLeavesSince tests that the insertion-ordered leaf

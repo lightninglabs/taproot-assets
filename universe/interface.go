@@ -33,6 +33,12 @@ var (
 	// a key in the universe that actually points to the empty leaf.
 	ErrNoUniverseProofFound = fmt.Errorf("no universe proof found")
 
+	// ErrAmbiguousLeafKey is returned when a leaf key without an asset ID
+	// selects several leaves of different assets for an operation that
+	// targets a single leaf.
+	ErrAmbiguousLeafKey = fmt.Errorf("leaf key matches several leaves, " +
+		"an asset ID is required")
+
 	// ErrMultiversePending is returned, wrapped, by multiverse upsert
 	// operations that fail after the universe leaves committed
 	// durably: either the update of the shared multiverse trees is
@@ -154,6 +160,20 @@ func NewUniIDFromAsset(a asset.Asset) Identifier {
 	return Identifier{
 		AssetID:   a.ID(),
 		ProofType: proofType,
+	}
+}
+
+// CanonicalUniID returns the universe that holds the leaves of the given asset
+// for the given universe ID. A grouped asset's leaves are held by its group
+// universe, so the asset's ID universe resolves to its group universe.
+func CanonicalUniID(id Identifier, a *asset.Asset) Identifier {
+	if id.GroupKey != nil || a.GroupKey == nil {
+		return id
+	}
+
+	return Identifier{
+		GroupKey:  &a.GroupKey.GroupPubKey,
+		ProofType: id.ProofType,
 	}
 }
 
@@ -413,6 +433,20 @@ func (a AssetLeafKey) UniverseKey() [32]byte {
 	copy(k[:], h.Sum(nil))
 
 	return k
+}
+
+// NewAssetLeafKey returns the leaf key of the asset with the given ID at the
+// outpoint and script key of the given leaf key.
+func NewAssetLeafKey(key LeafKey, assetID asset.ID) AssetLeafKey {
+	scriptKey := key.LeafScriptKey()
+
+	return AssetLeafKey{
+		BaseLeafKey: BaseLeafKey{
+			OutPoint:  key.LeafOutPoint(),
+			ScriptKey: &scriptKey,
+		},
+		AssetID: assetID,
+	}
 }
 
 // Proof associates a universe leaf (and key) with its corresponding multiverse

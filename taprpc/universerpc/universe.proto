@@ -368,6 +368,16 @@ message AssetKey {
 
         string script_key_str = 4;
     }
+
+    // The ID of the asset, either as raw bytes or as a hex encoded string.
+    // Universe leaves are keyed by outpoint, script key and asset ID. A query
+    // that omits the asset ID matches any leaf at the outpoint and script
+    // key.
+    oneof asset {
+        bytes asset_id = 5;
+
+        string asset_id_str = 6;
+    }
 }
 
 message AssetLeafKeysRequest {

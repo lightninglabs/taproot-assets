@@ -285,6 +285,11 @@ func (a *Archive) UpsertProofLeaf(ctx context.Context, id Identifier,
 		return nil, err
 	}
 
+	// A grouped asset's leaves are held by its group universe. A universe
+	// leaf is keyed by its asset ID as well as its outpoint and script key.
+	id = CanonicalUniID(id, newAsset)
+	key = NewAssetLeafKey(key, newAsset.ID())
+
 	// We need to decode the new proof now. The result is memoized on the
 	// leaf, so the database layer below can reuse it instead of decoding
 	// the raw proof again inside the write transaction.
@@ -507,9 +512,12 @@ type batchProofKey struct {
 func extractBatchDeps(batch []*Item) map[batchProofKey]*Leaf {
 	batchDeps := make(map[batchProofKey]*Leaf, len(batch))
 	for _, item := range batch {
+		assetID := item.Leaf.Asset.ID()
 		key := batchProofKey{
-			assetID: item.Leaf.Asset.ID(),
-			leaf:    item.Key.UniverseKey(),
+			assetID: assetID,
+			leaf: NewAssetLeafKey(
+				item.Key, assetID,
+			).UniverseKey(),
 		}
 		batchDeps[key] = item.Leaf
 	}
@@ -553,6 +561,12 @@ func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 		if err != nil {
 			return err
 		}
+
+		// A grouped asset's leaves are held by its group universe. A
+		// universe leaf is keyed by its asset ID as well as its
+		// outpoint and script key.
+		item.ID = CanonicalUniID(item.ID, item.Leaf.Asset)
+		item.Key = NewAssetLeafKey(item.Key, item.Leaf.Asset.ID())
 
 		// At this point, we'll need to decode the proof so we can
 		// partition it below. The result is memoized on the leaf, so
@@ -687,6 +701,9 @@ func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 	ids := fn.Map(newItems, func(item *Item) Identifier {
 		return item.ID
 	})
+
+	// The events are logged detached from the request context.
+	//nolint:gosec
 	go func() {
 		err := a.cfg.UniverseStats.LogNewProofEvents(
 			context.Background(), ids...,
@@ -747,9 +764,12 @@ func (a *Archive) getPrevAssetSnapshot(ctx context.Context,
 	}
 	prevScriptKey := asset.NewScriptKey(prevScriptKeyPubKey)
 
-	prevLeafKey := BaseLeafKey{
-		OutPoint:  prevID.OutPoint,
-		ScriptKey: &prevScriptKey,
+	prevLeafKey := AssetLeafKey{
+		BaseLeafKey: BaseLeafKey{
+			OutPoint:  prevID.OutPoint,
+			ScriptKey: &prevScriptKey,
+		},
+		AssetID: prevID.ID,
 	}
 
 	// First, check whether the previous proof is in the uncommitted batch.
@@ -760,7 +780,6 @@ func (a *Archive) getPrevAssetSnapshot(ctx context.Context,
 		}
 		inputLeaf, ok := batchProofs[batchKey]
 		if ok {
-
 			// Batch leaves were decoded before parallel validation.
 			inputProof, err := inputLeaf.DecodedProof()
 			if err != nil {
@@ -881,7 +900,8 @@ type UniverseLeafKeysQuery struct {
 func (a *Archive) UniverseLeafKeys(ctx context.Context,
 	q UniverseLeafKeysQuery) ([]LeafEntry, error) {
 
-	log.Debugf("Retrieving all keys for Universe: id=%v", q.Id.StringForLog())
+	log.Debugf("Retrieving all keys for Universe: id=%v",
+		q.Id.StringForLog())
 
 	return a.cfg.Multiverse.UniverseLeafKeys(ctx, q)
 }

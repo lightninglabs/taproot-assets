@@ -118,12 +118,15 @@ func buildItem(a *asset.Asset, mintingProof *proof.Proof,
 	log.Debugf("Preparing asset for registration with universe, key=%v",
 		spew.Sdump(uniID))
 
-	leafKey := universe.BaseLeafKey{
-		OutPoint: wire.OutPoint{
-			Hash:  mintTxHash,
-			Index: anchorOutIdx,
+	leafKey := universe.AssetLeafKey{
+		BaseLeafKey: universe.BaseLeafKey{
+			OutPoint: wire.OutPoint{
+				Hash:  mintTxHash,
+				Index: anchorOutIdx,
+			},
+			ScriptKey: &a.ScriptKey,
 		},
-		ScriptKey: &a.ScriptKey,
+		AssetID: assetID,
 	}
 
 	mintingProofBytes, err := mintingProof.Bytes()
