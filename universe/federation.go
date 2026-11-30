@@ -910,6 +910,12 @@ func (f *FederationEnvoy) handleBatchPushRequest(
 func (f *FederationEnvoy) UpsertProofLeaf(_ context.Context, id Identifier,
 	key LeafKey, leaf *Leaf) (*Proof, error) {
 
+	// A grouped asset's leaves are held by its group universe. A universe
+	// leaf is keyed by its asset ID as well as its outpoint and script key,
+	// and its push is logged under that key.
+	id = CanonicalUniID(id, leaf.Asset)
+	key = NewAssetLeafKey(key, leaf.Asset.ID())
+
 	// If we're attempting to push an issuance proof, then we'll ensure
 	// that we track the sync attempt to ensure that we retry in the event
 	// of a failure.
@@ -938,6 +944,14 @@ func (f *FederationEnvoy) UpsertProofLeaf(_ context.Context, id Identifier,
 // NOTE: This is part of the universe.BatchRegistrar interface.
 func (f *FederationEnvoy) UpsertProofLeafBatch(_ context.Context,
 	items []*Item) error {
+
+	// A grouped asset's leaves are held by its group universe. A universe
+	// leaf is keyed by its asset ID as well as its outpoint and script key,
+	// and its push is logged under that key.
+	for _, item := range items {
+		item.ID = CanonicalUniID(item.ID, item.Leaf.Asset)
+		item.Key = NewAssetLeafKey(item.Key, item.Leaf.Asset.ID())
+	}
 
 	pushReq := &FederationProofBatchPushReq{
 		Batch: items,

@@ -40,8 +40,7 @@ WHERE namespace_root = @namespace_root;
 SELECT id
 FROM universe_leaves
 WHERE leaf_node_namespace = @namespace
-  AND minting_point = @minting_point
-  AND script_key_bytes = @script_key_bytes;
+  AND leaf_node_key = @leaf_node_key;
 
 -- name: UpsertUniverseLeaf :one
 INSERT INTO universe_leaves (
@@ -50,12 +49,13 @@ INSERT INTO universe_leaves (
 ) VALUES (
     @asset_genesis_id, @script_key_bytes, @universe_root_id, @leaf_node_key,
     @leaf_node_namespace, @minting_point, @block_height
-) ON CONFLICT (minting_point, script_key_bytes, leaf_node_namespace)
-    -- Update the block_height on conflict. The minting_point, script_key_bytes,
-    -- and leaf_node_namespace remain unchanged as they form the unique constraint.
-    DO UPDATE SET minting_point = EXCLUDED.minting_point,
+) ON CONFLICT (leaf_node_namespace, leaf_node_key)
+    -- The row describes the proof the tree holds at this key, so every other
+    -- column follows the latest write.
+    DO UPDATE SET asset_genesis_id = EXCLUDED.asset_genesis_id,
                   script_key_bytes = EXCLUDED.script_key_bytes,
-                  leaf_node_namespace = EXCLUDED.leaf_node_namespace,
+                  universe_root_id = EXCLUDED.universe_root_id,
+                  minting_point = EXCLUDED.minting_point,
                   block_height = EXCLUDED.block_height
 RETURNING id;
 
@@ -66,12 +66,12 @@ WHERE leaf_node_namespace = @namespace;
 -- name: DeleteUniverseLeaf :exec
 DELETE FROM universe_leaves
 WHERE leaf_node_namespace = @namespace
-  AND minting_point = @minting_point
-  AND script_key_bytes = @script_key_bytes;
+  AND leaf_node_key = @leaf_node_key;
 
 -- name: QueryUniverseLeaves :many
 SELECT leaves.script_key_bytes, gen.gen_asset_id, nodes.value AS genesis_proof,
-       nodes.sum AS sum_amt, gen.asset_id
+       nodes.sum AS sum_amt, gen.asset_id, leaves.minting_point,
+       leaves.leaf_node_key
 FROM universe_leaves AS leaves
 JOIN mssmt_nodes AS nodes
     ON leaves.leaf_node_key = nodes.key
@@ -83,6 +83,8 @@ WHERE leaves.leaf_node_namespace = @namespace
            sqlc.narg('minting_point_bytes') IS NULL)
       AND (leaves.script_key_bytes = sqlc.narg('script_key_bytes') OR
            sqlc.narg('script_key_bytes') IS NULL)
+      AND (gen.asset_id = sqlc.narg('asset_id') OR
+           sqlc.narg('asset_id') IS NULL)
 ORDER BY
     CASE WHEN sqlc.narg('sort_direction') = 0 THEN leaves.id END ASC,
     CASE WHEN sqlc.narg('sort_direction') = 1 THEN leaves.id END DESC
@@ -97,11 +99,13 @@ LIMIT @num_limit OFFSET @num_offset;
 -- computed from mssmt_nodes.value (the leaf's RawProof bytes) and
 -- mssmt_nodes.sum. Callers compute the hash from these two columns.
 SELECT leaves.minting_point, leaves.script_key_bytes,
-       nodes.value AS leaf_value, nodes.sum AS leaf_sum
+       nodes.value AS leaf_value, nodes.sum AS leaf_sum, gen.asset_id
 FROM universe_leaves AS leaves
 JOIN mssmt_nodes AS nodes
     ON leaves.leaf_node_key = nodes.key
        AND leaves.leaf_node_namespace = nodes.namespace
+JOIN genesis_info_view AS gen
+    ON leaves.asset_genesis_id = gen.gen_asset_id
 WHERE leaves.leaf_node_namespace = @namespace
 ORDER BY
     CASE WHEN sqlc.narg('sort_direction') = 0 THEN leaves.id END ASC,
@@ -478,9 +482,7 @@ INSERT INTO federation_proof_sync_log AS log (
         SELECT id
         FROM universe_leaves
         WHERE leaf_node_namespace = @leaf_namespace
-            AND minting_point = @leaf_minting_point_bytes
-            AND script_key_bytes = @leaf_script_key_bytes
-        LIMIT 1
+            AND leaf_node_key = @leaf_node_key
     ),
     (
         -- Select the universe root id from the universe_roots table.
@@ -541,8 +543,7 @@ WHERE (log.sync_direction = sqlc.narg('sync_direction') OR sqlc.narg('sync_direc
       AND (log.status = sqlc.narg('status') OR sqlc.narg('status') IS NULL)
       -- Universe leaves WHERE clauses.
       AND (leaf.leaf_node_namespace = sqlc.narg('leaf_namespace') OR sqlc.narg('leaf_namespace') IS NULL)
-      AND (leaf.minting_point = sqlc.narg('leaf_minting_point_bytes') OR sqlc.narg('leaf_minting_point_bytes') IS NULL)
-      AND (leaf.script_key_bytes = sqlc.narg('leaf_script_key_bytes') OR sqlc.narg('leaf_script_key_bytes') IS NULL);
+      AND (leaf.leaf_node_key = sqlc.narg('leaf_node_key') OR sqlc.narg('leaf_node_key') IS NULL);
 
 -- name: DeleteFederationProofSyncLog :exec
 WITH selected_server_id AS (

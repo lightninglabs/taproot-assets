@@ -465,6 +465,19 @@
             "in": "query",
             "required": false,
             "type": "string"
+          },
+          {
+            "name": "key.leaf_key.asset_id",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "byte"
+          },
+          {
+            "name": "key.leaf_key.asset_id_str",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -789,6 +802,19 @@
             "required": false,
             "type": "string",
             "format": "byte"
+          },
+          {
+            "name": "leaf_key.asset_id",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "byte"
+          },
+          {
+            "name": "leaf_key.asset_id_str",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -951,6 +977,19 @@
             "required": false,
             "type": "string",
             "format": "byte"
+          },
+          {
+            "name": "leaf_key.asset_id",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "byte"
+          },
+          {
+            "name": "leaf_key.asset_id_str",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -1959,6 +1998,13 @@
                 "script_key_bytes": {
                   "type": "string",
                   "format": "byte"
+                },
+                "asset_id": {
+                  "type": "string",
+                  "format": "byte"
+                },
+                "asset_id_str": {
+                  "type": "string"
                 }
               },
               "description": "The asset key to query for.",
@@ -2056,6 +2102,13 @@
                 "script_key_bytes": {
                   "type": "string",
                   "format": "byte"
+                },
+                "asset_id": {
+                  "type": "string",
+                  "format": "byte"
+                },
+                "asset_id_str": {
+                  "type": "string"
                 }
               },
               "description": "The asset key to query for.",
@@ -2542,6 +2595,13 @@
           "format": "byte"
         },
         "script_key_str": {
+          "type": "string"
+        },
+        "asset_id": {
+          "type": "string",
+          "format": "byte"
+        },
+        "asset_id_str": {
           "type": "string"
         }
       }

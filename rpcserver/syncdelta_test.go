@@ -34,6 +34,7 @@ type syncDeltaHarness struct {
 	rpc   *RPCServer
 	fedDB *tapdb.UniverseFederationDB
 	arch  *universe.Archive
+	mv    *tapdb.MultiverseStore
 }
 
 // loadOddBlock loads the shared odd-transaction-count block fixture
@@ -184,9 +185,15 @@ func newSyncDeltaHarness(t *testing.T) *syncDeltaHarness {
 	r.cfg = &tapconfig.Config{
 		DatabaseConfig: &tapconfig.DatabaseConfig{
 			FederationDB: fedDB,
+			TapAddrBook:  tapAddrBook,
 		},
 		UniverseArchive: arch,
-		AddrBook:        addrBook,
+		UniverseFederation: universe.NewFederationEnvoy(
+			universe.FederationConfig{
+				FederationDB: fedDB,
+			},
+		),
+		AddrBook: addrBook,
 	}
 	r.proofQueryRateLimiter = rate.NewLimiter(rate.Inf, 1)
 
@@ -213,6 +220,7 @@ func newSyncDeltaHarness(t *testing.T) *syncDeltaHarness {
 		rpc:   r,
 		fedDB: fedDB,
 		arch:  arch,
+		mv:    mv,
 	}
 }
 

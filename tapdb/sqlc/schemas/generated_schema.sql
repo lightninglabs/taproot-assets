@@ -1431,7 +1431,11 @@ CREATE INDEX universe_leaves_key_idx ON universe_leaves(leaf_node_key);
 
 CREATE INDEX universe_leaves_namespace ON universe_leaves(leaf_node_namespace);
 
-CREATE UNIQUE INDEX universe_leaves_unique_minting_script_namespace ON "universe_leaves"(minting_point, script_key_bytes, leaf_node_namespace);
+CREATE INDEX universe_leaves_namespace_minting_script
+    ON universe_leaves (leaf_node_namespace, minting_point, script_key_bytes);
+
+CREATE UNIQUE INDEX universe_leaves_unique_namespace_key
+    ON universe_leaves (leaf_node_namespace, leaf_node_key);
 
 CREATE TABLE universe_roots (
     id INTEGER PRIMARY KEY,

@@ -114,18 +114,16 @@ func (q *Queries) DeleteUniverseEvents(ctx context.Context, namespaceRoot string
 const DeleteUniverseLeaf = `-- name: DeleteUniverseLeaf :exec
 DELETE FROM universe_leaves
 WHERE leaf_node_namespace = $1
-  AND minting_point = $2
-  AND script_key_bytes = $3
+  AND leaf_node_key = $2
 `
 
 type DeleteUniverseLeafParams struct {
-	Namespace      string
-	MintingPoint   []byte
-	ScriptKeyBytes []byte
+	Namespace   string
+	LeafNodeKey []byte
 }
 
 func (q *Queries) DeleteUniverseLeaf(ctx context.Context, arg DeleteUniverseLeafParams) error {
-	_, err := q.db.ExecContext(ctx, DeleteUniverseLeaf, arg.Namespace, arg.MintingPoint, arg.ScriptKeyBytes)
+	_, err := q.db.ExecContext(ctx, DeleteUniverseLeaf, arg.Namespace, arg.LeafNodeKey)
 	return err
 }
 
@@ -190,11 +188,13 @@ func (q *Queries) FetchMultiverseRoot(ctx context.Context, namespaceRoot string)
 
 const FetchUniverseKeys = `-- name: FetchUniverseKeys :many
 SELECT leaves.minting_point, leaves.script_key_bytes,
-       nodes.value AS leaf_value, nodes.sum AS leaf_sum
+       nodes.value AS leaf_value, nodes.sum AS leaf_sum, gen.asset_id
 FROM universe_leaves AS leaves
 JOIN mssmt_nodes AS nodes
     ON leaves.leaf_node_key = nodes.key
        AND leaves.leaf_node_namespace = nodes.namespace
+JOIN genesis_info_view AS gen
+    ON leaves.asset_genesis_id = gen.gen_asset_id
 WHERE leaves.leaf_node_namespace = $1
 ORDER BY
     CASE WHEN $2 = 0 THEN leaves.id END ASC,
@@ -214,6 +214,7 @@ type FetchUniverseKeysRow struct {
 	ScriptKeyBytes []byte
 	LeafValue      []byte
 	LeafSum        int64
+	AssetID        []byte
 }
 
 // Note on hash construction: mssmt_nodes.hash_key on a compacted leaf
@@ -242,6 +243,7 @@ func (q *Queries) FetchUniverseKeys(ctx context.Context, arg FetchUniverseKeysPa
 			&i.ScriptKeyBytes,
 			&i.LeafValue,
 			&i.LeafSum,
+			&i.AssetID,
 		); err != nil {
 			return nil, err
 		}
@@ -686,16 +688,14 @@ WHERE (log.sync_direction = $1 OR $1 IS NULL)
       AND (log.status = $2 OR $2 IS NULL)
       -- Universe leaves WHERE clauses.
       AND (leaf.leaf_node_namespace = $3 OR $3 IS NULL)
-      AND (leaf.minting_point = $4 OR $4 IS NULL)
-      AND (leaf.script_key_bytes = $5 OR $5 IS NULL)
+      AND (leaf.leaf_node_key = $4 OR $4 IS NULL)
 `
 
 type QueryFederationProofSyncLogParams struct {
-	SyncDirection         sql.NullString
-	Status                sql.NullString
-	LeafNamespace         sql.NullString
-	LeafMintingPointBytes []byte
-	LeafScriptKeyBytes    []byte
+	SyncDirection sql.NullString
+	Status        sql.NullString
+	LeafNamespace sql.NullString
+	LeafNodeKey   []byte
 }
 
 type QueryFederationProofSyncLogRow struct {
@@ -723,8 +723,7 @@ func (q *Queries) QueryFederationProofSyncLog(ctx context.Context, arg QueryFede
 		arg.SyncDirection,
 		arg.Status,
 		arg.LeafNamespace,
-		arg.LeafMintingPointBytes,
-		arg.LeafScriptKeyBytes,
+		arg.LeafNodeKey,
 	)
 	if err != nil {
 		return nil, err
@@ -1046,18 +1045,16 @@ const QueryUniverseLeafID = `-- name: QueryUniverseLeafID :one
 SELECT id
 FROM universe_leaves
 WHERE leaf_node_namespace = $1
-  AND minting_point = $2
-  AND script_key_bytes = $3
+  AND leaf_node_key = $2
 `
 
 type QueryUniverseLeafIDParams struct {
-	Namespace      string
-	MintingPoint   []byte
-	ScriptKeyBytes []byte
+	Namespace   string
+	LeafNodeKey []byte
 }
 
 func (q *Queries) QueryUniverseLeafID(ctx context.Context, arg QueryUniverseLeafIDParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, QueryUniverseLeafID, arg.Namespace, arg.MintingPoint, arg.ScriptKeyBytes)
+	row := q.db.QueryRowContext(ctx, QueryUniverseLeafID, arg.Namespace, arg.LeafNodeKey)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -1065,7 +1062,8 @@ func (q *Queries) QueryUniverseLeafID(ctx context.Context, arg QueryUniverseLeaf
 
 const QueryUniverseLeaves = `-- name: QueryUniverseLeaves :many
 SELECT leaves.script_key_bytes, gen.gen_asset_id, nodes.value AS genesis_proof,
-       nodes.sum AS sum_amt, gen.asset_id
+       nodes.sum AS sum_amt, gen.asset_id, leaves.minting_point,
+       leaves.leaf_node_key
 FROM universe_leaves AS leaves
 JOIN mssmt_nodes AS nodes
     ON leaves.leaf_node_key = nodes.key
@@ -1077,16 +1075,19 @@ WHERE leaves.leaf_node_namespace = $1
            $2 IS NULL)
       AND (leaves.script_key_bytes = $3 OR
            $3 IS NULL)
+      AND (gen.asset_id = $4 OR
+           $4 IS NULL)
 ORDER BY
-    CASE WHEN $4 = 0 THEN leaves.id END ASC,
-    CASE WHEN $4 = 1 THEN leaves.id END DESC
-LIMIT $6 OFFSET $5
+    CASE WHEN $5 = 0 THEN leaves.id END ASC,
+    CASE WHEN $5 = 1 THEN leaves.id END DESC
+LIMIT $7 OFFSET $6
 `
 
 type QueryUniverseLeavesParams struct {
 	Namespace         string
 	MintingPointBytes []byte
 	ScriptKeyBytes    []byte
+	AssetID           []byte
 	SortDirection     interface{}
 	NumOffset         int32
 	NumLimit          int32
@@ -1098,6 +1099,8 @@ type QueryUniverseLeavesRow struct {
 	GenesisProof   []byte
 	SumAmt         int64
 	AssetID        []byte
+	MintingPoint   []byte
+	LeafNodeKey    []byte
 }
 
 func (q *Queries) QueryUniverseLeaves(ctx context.Context, arg QueryUniverseLeavesParams) ([]QueryUniverseLeavesRow, error) {
@@ -1105,6 +1108,7 @@ func (q *Queries) QueryUniverseLeaves(ctx context.Context, arg QueryUniverseLeav
 		arg.Namespace,
 		arg.MintingPointBytes,
 		arg.ScriptKeyBytes,
+		arg.AssetID,
 		arg.SortDirection,
 		arg.NumOffset,
 		arg.NumLimit,
@@ -1122,6 +1126,8 @@ func (q *Queries) QueryUniverseLeaves(ctx context.Context, arg QueryUniverseLeav
 			&i.GenesisProof,
 			&i.SumAmt,
 			&i.AssetID,
+			&i.MintingPoint,
+			&i.LeafNodeKey,
 		); err != nil {
 			return nil, err
 		}
@@ -1429,22 +1435,20 @@ INSERT INTO federation_proof_sync_log AS log (
         SELECT id
         FROM universe_leaves
         WHERE leaf_node_namespace = $4
-            AND minting_point = $5
-            AND script_key_bytes = $6
-        LIMIT 1
+            AND leaf_node_key = $5
     ),
     (
         -- Select the universe root id from the universe_roots table.
         SELECT id
         FROM universe_roots
-        WHERE namespace_root = $7
+        WHERE namespace_root = $6
         LIMIT 1
     ),
     (
         -- Select the server id from the universe_servers table.
         SELECT id
         FROM universe_servers
-        WHERE server_host = $8
+        WHERE server_host = $7
         LIMIT 1
     )
 ) ON CONFLICT (sync_direction, proof_leaf_id, universe_root_id, servers_id)
@@ -1453,7 +1457,7 @@ DO UPDATE SET
     timestamp = EXCLUDED.timestamp,
     -- Increment the attempt counter.
     attempt_counter = CASE
-       WHEN $9 = TRUE THEN log.attempt_counter + 1
+       WHEN $8 = TRUE THEN log.attempt_counter + 1
        ELSE log.attempt_counter
     END
 RETURNING id
@@ -1464,8 +1468,7 @@ type UpsertFederationProofSyncLogParams struct {
 	Timestamp              time.Time
 	SyncDirection          string
 	LeafNamespace          string
-	LeafMintingPointBytes  []byte
-	LeafScriptKeyBytes     []byte
+	LeafNodeKey            []byte
 	UniverseIDNamespace    string
 	ServerHost             string
 	BumpSyncAttemptCounter interface{}
@@ -1477,8 +1480,7 @@ func (q *Queries) UpsertFederationProofSyncLog(ctx context.Context, arg UpsertFe
 		arg.Timestamp,
 		arg.SyncDirection,
 		arg.LeafNamespace,
-		arg.LeafMintingPointBytes,
-		arg.LeafScriptKeyBytes,
+		arg.LeafNodeKey,
 		arg.UniverseIDNamespace,
 		arg.ServerHost,
 		arg.BumpSyncAttemptCounter,
@@ -1601,12 +1603,13 @@ INSERT INTO universe_leaves (
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7
-) ON CONFLICT (minting_point, script_key_bytes, leaf_node_namespace)
-    -- Update the block_height on conflict. The minting_point, script_key_bytes,
-    -- and leaf_node_namespace remain unchanged as they form the unique constraint.
-    DO UPDATE SET minting_point = EXCLUDED.minting_point,
+) ON CONFLICT (leaf_node_namespace, leaf_node_key)
+    -- The row describes the proof the tree holds at this key, so every other
+    -- column follows the latest write.
+    DO UPDATE SET asset_genesis_id = EXCLUDED.asset_genesis_id,
                   script_key_bytes = EXCLUDED.script_key_bytes,
-                  leaf_node_namespace = EXCLUDED.leaf_node_namespace,
+                  universe_root_id = EXCLUDED.universe_root_id,
+                  minting_point = EXCLUDED.minting_point,
                   block_height = EXCLUDED.block_height
 RETURNING id
 `

@@ -546,6 +546,14 @@ func assertUniverseProofExists(t *testing.T, universe *itest.IntegratedNode,
 		t.Fatalf("Need either asset ID or group key")
 	}
 
+	// The asset ID names the asset's leaf among the leaves of other assets
+	// of its group at the same outpoint and script key.
+	if len(assetID) > 0 {
+		req.LeafKey.Asset = &unirpc.AssetKey_AssetId{
+			AssetId: assetID,
+		}
+	}
+
 	ctxb := context.Background()
 	var proofResp *unirpc.AssetProofResponse
 	err := wait.NoError(func() error {
@@ -564,7 +572,8 @@ func assertUniverseProofExists(t *testing.T, universe *itest.IntegratedNode,
 			t, proofResp.AssetLeaf.Asset.AssetGroup.TweakedGroupKey,
 			groupKey,
 		)
-	} else {
+	}
+	if len(assetID) > 0 {
 		require.Equal(
 			t, proofResp.AssetLeaf.Asset.AssetGenesis.AssetId,
 			assetID,

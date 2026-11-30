@@ -1584,6 +1584,12 @@ func (c *UniverseRpcCourier) DeliverProof(ctx context.Context,
 		)
 		assetID := *deliverable.loc.AssetID
 
+		// The asset ID names the asset's leaf among the leaves of other
+		// assets of its group at the same outpoint and script key.
+		assetKey.Asset = &unirpc.AssetKey_AssetId{
+			AssetId: assetID[:],
+		}
+
 		groupPubKey := deliverable.loc.GroupKey
 		var groupPubKeyBytes []byte
 		if groupPubKey != nil {
@@ -1752,6 +1758,13 @@ func (c *UniverseRpcCourier) ReceiveProof(ctx context.Context,
 		assetKey := rpcutils.MarshalAssetKey(
 			*loc.OutPoint, &loc.ScriptKey,
 		)
+
+		// The asset ID names the asset's leaf among the leaves of other
+		// assets of its group at the same outpoint and script key.
+		assetKey.Asset = &unirpc.AssetKey_AssetId{
+			AssetId: loc.AssetID[:],
+		}
+
 		assetUniverseKey := unirpc.UniverseKey{
 			Id: rpcutils.MarshalUniverseID(
 				loc.AssetID[:], nil,

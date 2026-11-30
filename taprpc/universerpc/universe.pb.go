@@ -1057,7 +1057,17 @@ type AssetKey struct {
 	//
 	//	*AssetKey_ScriptKeyBytes
 	//	*AssetKey_ScriptKeyStr
-	ScriptKey     isAssetKey_ScriptKey `protobuf_oneof:"script_key"`
+	ScriptKey isAssetKey_ScriptKey `protobuf_oneof:"script_key"`
+	// The ID of the asset, either as raw bytes or as a hex encoded string.
+	// Universe leaves are keyed by outpoint, script key and asset ID. A query
+	// that omits the asset ID names a leaf only if it's the only leaf at the
+	// outpoint and script key.
+	//
+	// Types that are valid to be assigned to Asset:
+	//
+	//	*AssetKey_AssetId
+	//	*AssetKey_AssetIdStr
+	Asset         isAssetKey_Asset `protobuf_oneof:"asset"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1142,6 +1152,31 @@ func (x *AssetKey) GetScriptKeyStr() string {
 	return ""
 }
 
+func (x *AssetKey) GetAsset() isAssetKey_Asset {
+	if x != nil {
+		return x.Asset
+	}
+	return nil
+}
+
+func (x *AssetKey) GetAssetId() []byte {
+	if x != nil {
+		if x, ok := x.Asset.(*AssetKey_AssetId); ok {
+			return x.AssetId
+		}
+	}
+	return nil
+}
+
+func (x *AssetKey) GetAssetIdStr() string {
+	if x != nil {
+		if x, ok := x.Asset.(*AssetKey_AssetIdStr); ok {
+			return x.AssetIdStr
+		}
+	}
+	return ""
+}
+
 type isAssetKey_Outpoint interface {
 	isAssetKey_Outpoint()
 }
@@ -1173,6 +1208,22 @@ type AssetKey_ScriptKeyStr struct {
 func (*AssetKey_ScriptKeyBytes) isAssetKey_ScriptKey() {}
 
 func (*AssetKey_ScriptKeyStr) isAssetKey_ScriptKey() {}
+
+type isAssetKey_Asset interface {
+	isAssetKey_Asset()
+}
+
+type AssetKey_AssetId struct {
+	AssetId []byte `protobuf:"bytes,5,opt,name=asset_id,json=assetId,proto3,oneof"`
+}
+
+type AssetKey_AssetIdStr struct {
+	AssetIdStr string `protobuf:"bytes,6,opt,name=asset_id_str,json=assetIdStr,proto3,oneof"`
+}
+
+func (*AssetKey_AssetId) isAssetKey_Asset() {}
+
+func (*AssetKey_AssetIdStr) isAssetKey_Asset() {}
 
 type AssetLeafKeysRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -5162,16 +5213,20 @@ const file_universerpc_universe_proto_rawDesc = "" +
 	"\x17DeleteAssetLeafResponse\";\n" +
 	"\bOutpoint\x12\x19\n" +
 	"\bhash_str\x18\x01 \x01(\tR\ahashStr\x12\x14\n" +
-	"\x05index\x18\x02 \x01(\x05R\x05index\"\xba\x01\n" +
+	"\x05index\x18\x02 \x01(\x05R\x05index\"\x84\x02\n" +
 	"\bAssetKey\x12\x17\n" +
 	"\x06op_str\x18\x01 \x01(\tH\x00R\x05opStr\x12'\n" +
 	"\x02op\x18\x02 \x01(\v2\x15.universerpc.OutpointH\x00R\x02op\x12*\n" +
 	"\x10script_key_bytes\x18\x03 \x01(\fH\x01R\x0escriptKeyBytes\x12&\n" +
-	"\x0escript_key_str\x18\x04 \x01(\tH\x01R\fscriptKeyStrB\n" +
+	"\x0escript_key_str\x18\x04 \x01(\tH\x01R\fscriptKeyStr\x12\x1b\n" +
+	"\basset_id\x18\x05 \x01(\fH\x02R\aassetId\x12\"\n" +
+	"\fasset_id_str\x18\x06 \x01(\tH\x02R\n" +
+	"assetIdStrB\n" +
 	"\n" +
 	"\boutpointB\f\n" +
 	"\n" +
-	"script_key\"\x9a\x01\n" +
+	"script_keyB\a\n" +
+	"\x05asset\"\x9a\x01\n" +
 	"\x14AssetLeafKeysRequest\x12\x1f\n" +
 	"\x02id\x18\x01 \x01(\v2\x0f.universerpc.IDR\x02id\x12\x16\n" +
 	"\x06offset\x18\x02 \x01(\x05R\x06offset\x12\x14\n" +
@@ -5769,6 +5824,8 @@ func file_universerpc_universe_proto_init() {
 		(*AssetKey_Op)(nil),
 		(*AssetKey_ScriptKeyBytes)(nil),
 		(*AssetKey_ScriptKeyStr)(nil),
+		(*AssetKey_AssetId)(nil),
+		(*AssetKey_AssetIdStr)(nil),
 	}
 	file_universerpc_universe_proto_msgTypes[60].OneofWrappers = []any{
 		(*UpdateSupplyCommitRequest_GroupKeyBytes)(nil),
