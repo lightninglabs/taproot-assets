@@ -51,6 +51,20 @@ func (e *ErrJournalRewind) Error() string {
 // handles both cases correctly.
 const maxDeltaPages = 10_000
 
+// maxDeltaRetainedBytes bounds the raw proof bytes a single delta sync
+// run retains for its result. Every accepted leaf is held until the run
+// ends so the caller can report it in the sync diff, and the page cap
+// alone leaves room for gigabytes of verifying but repeated leaves from
+// a hostile remote. Once the budget is spent the run stops at the page
+// boundary and returns the cursor reached: everything up to it is
+// verified and inserted, and the next run resumes from there.
+const maxDeltaRetainedBytes = 128 << 20
+
+// deltaLeafOverheadBytes is the fixed per-leaf charge against
+// maxDeltaRetainedBytes on top of the raw proof, covering the decoded
+// asset and the item bookkeeping.
+const deltaLeafOverheadBytes = 4 << 10
+
 // SyncUniverseDelta attempts a cursor-based delta sync against the given
 // host: fetch the leaves inserted on the remote after sinceSeq, verify
 // each against the remote's claimed universe roots, insert them locally
@@ -127,6 +141,7 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 		touched       = make(map[IdentifierKey]Identifier)
 		oldLocalRoots = make(map[IdentifierKey]Root)
 		newLeaves     = make(map[IdentifierKey][]*Leaf)
+		retained      = 0
 	)
 
 	for pages := 0; ; pages++ {
@@ -240,6 +255,8 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 		for _, item := range accepted {
 			idKey := item.ID.Key()
 			newLeaves[idKey] = append(newLeaves[idKey], item.Leaf)
+			retained += len(item.Leaf.RawProof) +
+				deltaLeafOverheadBytes
 		}
 
 		// The cursor no longer advancing means the remote has nothing
@@ -266,6 +283,18 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 			break
 		}
 		cursor = page.LatestSeq
+
+		// The retention budget is spent: stop here rather than
+		// hold more leaves in memory. The page just applied is
+		// fully verified and inserted, so the cursor may advance
+		// past it and the next run picks up the remainder.
+		if retained >= maxDeltaRetainedBytes {
+			log.Infof("Delta sync retention budget spent "+
+				"(%d bytes) after %d pages, ending run at "+
+				"cursor=%d", retained, pages+1, cursor)
+
+			break
+		}
 	}
 
 	// With the delta applied, verify convergence per touched universe:

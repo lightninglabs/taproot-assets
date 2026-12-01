@@ -21,6 +21,13 @@
 
 # Bug Fixes
 
+- [Delta sync now bounds how much raw proof data a single run holds in
+  memory](https://github.com/lightninglabs/taproot-assets/pull/2412). A
+  federation server that keeps serving full pages of valid leaves could
+  previously pin gigabytes of proofs in one run before the page cap tripped.
+  Once the retention budget is spent the run stops at the page boundary and
+  the next round resumes from the persisted cursor.
+
 - [Force closes of asset channels with a plain BTC-only HTLC in flight are
   now resolved](https://github.com/lightninglabs/taproot-assets/pull/2401).
   Importing such a commitment transaction previously failed because no
