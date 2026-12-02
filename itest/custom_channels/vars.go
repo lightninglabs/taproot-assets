@@ -1,6 +1,7 @@
 package custom_channels
 
 import (
+	"slices"
 	"time"
 
 	"github.com/lightninglabs/taproot-assets/taprpc"
@@ -48,6 +49,19 @@ var lndArgsTemplate = []string{
 	"--accept-keysend",
 	"--debuglevel=debug,BTCN=info,NTFN=info,DISC=info",
 	"--height-hint-cache-query-disable",
+}
+
+// oldReleaseLndArgs returns the given lnd flags for a node that runs a release
+// from before asset channels supported RBF cooperative close. Such a release
+// signals final taproot channels without simple close. The lnd of the current
+// build treats that as a missing feature dependency: it refuses the connection
+// to such a peer, and it finds no route to a node whose announcement carries
+// it, which a peer of an unannounced channel keeps after the node is upgraded.
+// Signaling RBF cooperative close satisfies the dependency. An old release
+// then negotiates the RBF flow, which it cannot run for an asset channel, so
+// tests that use these flags close their channels by force.
+func oldReleaseLndArgs(lndArgs []string) []string {
+	return append(slices.Clone(lndArgs), "--protocol.rbf-coop-close")
 }
 
 // tapdArgsTemplateNoOracle contains tapd flags without the price oracle. The
