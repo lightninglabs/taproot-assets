@@ -821,6 +821,11 @@ type Porter interface {
 		anchorTxHash fn.Option[chainhash.Hash], pending bool,
 	) ([]*OutboundParcel, error)
 
+	// EnsureBroadcast ensures that the given recorded parcel has been
+	// broadcast if it still requires publication, or returns an error if
+	// the transfer has been abandoned, superseded, or fails to publish.
+	EnsureBroadcast(ctx context.Context, parcel *OutboundParcel) error
+
 	// Start signals that the asset minter should being operations.
 	Start() error
 
