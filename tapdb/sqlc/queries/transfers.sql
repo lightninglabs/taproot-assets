@@ -532,3 +532,50 @@ WHERE substr(utxos.outpoint, 1, 32) = @txid
       WHERE passives.asset_id = assets.asset_id
         AND txns.txid = @txid
   );
+
+-- name: FetchTransferStateByID :one
+-- Fetch the broadcast and lifecycle flags for a single transfer row. Kept
+-- separate from QueryAssetTransfers because programmatic migrations run
+-- QueryAssetTransfers against historical schemas that predate these columns.
+SELECT broadcast_at, superseded, abandoned
+FROM asset_transfers
+WHERE id = @transfer_id;
+
+-- name: FetchTransferStateByAnchorTxid :one
+-- Fetch a transfer's broadcast and confirmation state by anchor txid.
+SELECT transfers.id,
+       transfers.broadcast_at,
+       transfers.superseded,
+       transfers.abandoned,
+       transfers.skip_anchor_tx_broadcast,
+       txns.block_hash
+FROM asset_transfers transfers
+JOIN chain_txns txns
+  ON txns.txn_id = transfers.anchor_txn_id
+WHERE txns.txid = @anchor_txid
+LIMIT 1;
+
+-- name: SetTransferBroadcastAt :exec
+-- Durably record the first time a transfer's anchor transaction was
+-- successfully published to the network. COALESCE preserves the original
+-- timestamp if the broadcast step is ever repeated.
+UPDATE asset_transfers
+SET broadcast_at = COALESCE(broadcast_at, @broadcast_at)
+WHERE anchor_txn_id = (
+    SELECT txn_id FROM chain_txns WHERE txid = @anchor_txid
+);
+
+-- name: QueryUnbroadcastPendingTransferTxids :many
+-- Return anchor txids for pending, self-published transfers whose anchor
+-- transaction has not yet been broadcast and has neither confirmed nor been
+-- superseded or abandoned.
+SELECT txns.txid
+FROM asset_transfers transfers
+JOIN chain_txns txns
+  ON txns.txn_id = transfers.anchor_txn_id
+WHERE transfers.broadcast_at IS NULL
+  AND transfers.skip_anchor_tx_broadcast = false
+  AND transfers.superseded = false
+  AND transfers.abandoned = false
+  AND txns.block_hash IS NULL
+ORDER BY transfers.transfer_time_unix;
