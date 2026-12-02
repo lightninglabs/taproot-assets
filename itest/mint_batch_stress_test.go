@@ -16,6 +16,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/taprpc"
 	"github.com/lightninglabs/taproot-assets/taprpc/mintrpc"
 	unirpc "github.com/lightninglabs/taproot-assets/taprpc/universerpc"
+	"github.com/lightninglabs/taproot-assets/universe"
 	"github.com/stretchr/testify/require"
 )
 
@@ -180,7 +181,9 @@ func mintBatchStressTest(
 	// we asserted previously.
 	ctx := context.Background()
 	uniRoots, err := alice.AssetRoots(
-		ctx, &unirpc.AssetRootRequest{},
+		ctx, &unirpc.AssetRootRequest{
+			TreeVersion: universe.TreeVersion,
+		},
 	)
 	require.NoError(t, err)
 	require.Len(t, uniRoots.UniverseRoots, groupCount)

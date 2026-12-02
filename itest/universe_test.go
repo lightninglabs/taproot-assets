@@ -58,7 +58,9 @@ func testUniverseSync(t *harnessTest) {
 	// Before we start, we'll fetch the complete set of Universe roots from
 	// our primary node.
 	universeRoots, err := t.tapd.AssetRoots(
-		ctx, &unirpc.AssetRootRequest{},
+		ctx, &unirpc.AssetRootRequest{
+			TreeVersion: universe.TreeVersion,
+		},
 	)
 	require.NoError(t.t, err)
 
@@ -130,7 +132,9 @@ func testUniverseSync(t *harnessTest) {
 	// Now we'll fetch the Universe roots from Bob. These should match the
 	// same roots that we got from the main universe node earlier.
 	universeRootsBob, err := bob.AssetRoots(
-		ctx, &unirpc.AssetRootRequest{},
+		ctx, &unirpc.AssetRootRequest{
+			TreeVersion: universe.TreeVersion,
+		},
 	)
 	require.NoError(t.t, err)
 	require.True(
@@ -229,7 +233,9 @@ func testUniverseSync(t *harnessTest) {
 	require.NoError(t.t, err)
 
 	universeRootsBob, err = bob.AssetRoots(
-		ctx, &unirpc.AssetRootRequest{},
+		ctx, &unirpc.AssetRootRequest{
+			TreeVersion: universe.TreeVersion,
+		},
 	)
 	require.NoError(t.t, err)
 
@@ -255,7 +261,9 @@ func testUniverseSync(t *harnessTest) {
 
 	// After re-sync, both universes should match again.
 	universeRootsBob, err = bob.AssetRoots(
-		ctx, &unirpc.AssetRootRequest{},
+		ctx, &unirpc.AssetRootRequest{
+			TreeVersion: universe.TreeVersion,
+		},
 	)
 	require.NoError(t.t, err)
 	require.True(
@@ -265,7 +273,8 @@ func testUniverseSync(t *harnessTest) {
 	// Test the multiverse root is equal for both nodes.
 	multiverseRootAlice, err := t.tapd.MultiverseRoot(
 		ctx, &unirpc.MultiverseRootRequest{
-			ProofType: unirpc.ProofType_PROOF_TYPE_ISSUANCE,
+			ProofType:   unirpc.ProofType_PROOF_TYPE_ISSUANCE,
+			TreeVersion: universe.TreeVersion,
 		},
 	)
 	require.NoError(t.t, err)
@@ -275,6 +284,7 @@ func testUniverseSync(t *harnessTest) {
 		ctx, &unirpc.MultiverseRootRequest{
 			ProofType:   unirpc.ProofType_PROOF_TYPE_ISSUANCE,
 			SpecificIds: uniIDs,
+			TreeVersion: universe.TreeVersion,
 		},
 	)
 	require.NoError(t.t, err)
@@ -325,7 +335,9 @@ func testUniverseDeleteLeaf(t *harnessTest) {
 
 	// Grab the roots on Bob before deletion.
 	rootsBefore, err := bob.AssetRoots(
-		ctx, &unirpc.AssetRootRequest{},
+		ctx, &unirpc.AssetRootRequest{
+			TreeVersion: universe.TreeVersion,
+		},
 	)
 	require.NoError(t.t, err)
 	numRootsBefore := len(rootsBefore.UniverseRoots)
@@ -378,7 +390,9 @@ func testUniverseDeleteLeaf(t *harnessTest) {
 	// Since this was the only leaf in that universe, the root
 	// should be gone too.
 	rootsAfter, err := bob.AssetRoots(
-		ctx, &unirpc.AssetRootRequest{},
+		ctx, &unirpc.AssetRootRequest{
+			TreeVersion: universe.TreeVersion,
+		},
 	)
 	require.NoError(t.t, err)
 	require.Len(
@@ -492,10 +506,13 @@ func testUniverseREST(t *harnessTest) {
 	urlPrefix := fmt.Sprintf("https://%s/v1/taproot-assets/universe",
 		t.tapd.restListenAddr)
 
+	// Requests that compare universe trees name the tree version.
+	treeVersion := fmt.Sprintf("tree_version=%d", universe.TreeVersion)
+
 	// First of all, get all roots and make sure our assets are contained
 	// in the returned list.
 	roots, err := getJSON[*unirpc.AssetRootResponse](
-		fmt.Sprintf("%s/roots", urlPrefix),
+		fmt.Sprintf("%s/roots?%s", urlPrefix, treeVersion),
 	)
 	require.NoError(t.t, err)
 
@@ -519,7 +536,10 @@ func testUniverseREST(t *harnessTest) {
 
 		// Query the specific root to make sure we get the same result.
 		assetRoots, err := getJSON[*unirpc.QueryRootResponse](
-			fmt.Sprintf("%s/roots/asset-id/%s", urlPrefix, assetID),
+			fmt.Sprintf(
+				"%s/roots/asset-id/%s?%s", urlPrefix, assetID,
+				treeVersion,
+			),
 		)
 		require.NoError(t.t, err)
 		require.True(t.t, AssertUniverseRootEqual(
@@ -548,7 +568,8 @@ func testUniverseREST(t *harnessTest) {
 		// serialized schorr key instead as the URI param.
 		queryGroupKey := hex.EncodeToString(groupKey[1:])
 		queryURI := fmt.Sprintf(
-			"%s/roots/group-key/%s", urlPrefix, queryGroupKey,
+			"%s/roots/group-key/%s?%s", urlPrefix, queryGroupKey,
+			treeVersion,
 		)
 		assetRoot, err := getJSON[*unirpc.QueryRootResponse](queryURI)
 		require.NoError(t.t, err)
@@ -698,7 +719,8 @@ func testUniverseFederation(t *harnessTest) {
 		waitErr := wait.NoError(func() error {
 			_, err := bob.QueryAssetRoots(
 				ctx, &unirpc.AssetRootQuery{
-					Id: uniID,
+					Id:          uniID,
+					TreeVersion: universe.TreeVersion,
 				},
 			)
 			return err
@@ -721,7 +743,8 @@ func testUniverseFederation(t *harnessTest) {
 	}
 	groupUniRoots, err := t.tapd.QueryAssetRoots(
 		ctx, &unirpc.AssetRootQuery{
-			Id: uniIDNoGroupKey,
+			Id:          uniIDNoGroupKey,
+			TreeVersion: universe.TreeVersion,
 		},
 	)
 	require.NoError(t.t, err)
@@ -791,6 +814,7 @@ func testUniverseFederation(t *harnessTest) {
 				AssetId: dummyAssetIDBytes,
 			},
 		},
+		TreeVersion: universe.TreeVersion,
 	})
 	require.NoError(t.t, err)
 

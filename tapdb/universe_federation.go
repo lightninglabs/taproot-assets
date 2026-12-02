@@ -373,36 +373,26 @@ func (u *UniverseFederationDB) UpsertFederationProofSyncLog(
 	syncStatus universe.ProofSyncStatus,
 	bumpSyncAttemptCounter bool) (int64, error) {
 
-	// Encode the leaf key outpoint as bytes. We'll use this to look up the
-	// leaf ID in the DB.
-	leafKeyOutpointBytes, err := encodeOutpoint(leafKey.LeafOutPoint())
-	if err != nil {
-		return 0, err
-	}
-
-	// Encode the leaf script key pub key as bytes. We'll use this to look
-	// up the leaf ID in the DB.
-	scriptKeyPubKeyBytes := schnorr.SerializePubKey(
-		leafKey.LeafScriptKey().PubKey,
-	)
+	// The leaf's tree key identifies its row in the DB.
+	leafNodeKey := leafKey.UniverseKey()
 
 	var (
 		writeTx UniverseFederationOptions
 		logID   int64
 	)
 
-	err = u.db.ExecTx(ctx, &writeTx, func(db UniverseServerStore) error {
+	err := u.db.ExecTx(ctx, &writeTx, func(db UniverseServerStore) error {
 		params := UpsertFedProofSyncLogParams{
 			Status:                 string(syncStatus),
 			Timestamp:              time.Now().UTC(),
 			SyncDirection:          string(syncDirection),
 			UniverseIDNamespace:    uniID.String(),
 			LeafNamespace:          uniID.String(),
-			LeafMintingPointBytes:  leafKeyOutpointBytes,
-			LeafScriptKeyBytes:     scriptKeyPubKeyBytes,
+			LeafNodeKey:            leafNodeKey[:],
 			ServerHost:             addr.HostStr(),
 			BumpSyncAttemptCounter: bumpSyncAttemptCounter,
 		}
+		var err error
 		logID, err = db.UpsertFederationProofSyncLog(ctx, params)
 		if err != nil {
 			return err
@@ -423,31 +413,20 @@ func (u *UniverseFederationDB) QueryFederationProofSyncLog(
 	syncStatus universe.ProofSyncStatus) ([]*universe.ProofSyncLogEntry,
 	error) {
 
-	// Encode the leaf key outpoint as bytes. We'll use this to look up the
-	// leaf ID in the DB.
-	leafKeyOutpointBytes, err := encodeOutpoint(leafKey.LeafOutPoint())
-	if err != nil {
-		return nil, err
-	}
-
-	// Encode the leaf script key pub key as bytes. We'll use this to look
-	// up the leaf ID in the DB.
-	scriptKeyPubKeyBytes := schnorr.SerializePubKey(
-		leafKey.LeafScriptKey().PubKey,
-	)
+	// The leaf's tree key identifies its row in the DB.
+	leafNodeKey := leafKey.UniverseKey()
 
 	var (
 		readTx        = NewUniverseFederationReadTx()
 		proofSyncLogs []*universe.ProofSyncLogEntry
 	)
 
-	err = u.db.ExecTx(ctx, &readTx, func(db UniverseServerStore) error {
+	err := u.db.ExecTx(ctx, &readTx, func(db UniverseServerStore) error {
 		params := QueryFedProofSyncLogParams{
-			SyncDirection:         sqlStr(string(syncDirection)),
-			Status:                sqlStr(string(syncStatus)),
-			LeafNamespace:         sqlStr(uniID.String()),
-			LeafMintingPointBytes: leafKeyOutpointBytes,
-			LeafScriptKeyBytes:    scriptKeyPubKeyBytes,
+			SyncDirection: sqlStr(string(syncDirection)),
+			Status:        sqlStr(string(syncStatus)),
+			LeafNamespace: sqlStr(uniID.String()),
+			LeafNodeKey:   leafNodeKey[:],
 		}
 		logEntries, err := db.QueryFederationProofSyncLog(ctx, params)
 
@@ -587,9 +566,12 @@ func fetchProofSyncLogEntry(ctx context.Context, entry ProofSyncLogEntry,
 		return nil, err
 	}
 
-	leafKey := universe.BaseLeafKey{
-		OutPoint:  outPoint,
-		ScriptKey: &scriptKey,
+	leafKey := universe.AssetLeafKey{
+		BaseLeafKey: universe.BaseLeafKey{
+			OutPoint:  outPoint,
+			ScriptKey: &scriptKey,
+		},
+		AssetID: leafAsset.ID(),
 	}
 
 	// Parse server address from DB row.

@@ -1792,7 +1792,9 @@ func AssertUniverseRootEquality(t *testing.T,
 
 	ctx := context.Background()
 
-	rootRequest := &unirpc.AssetRootRequest{}
+	rootRequest := &unirpc.AssetRootRequest{
+		TreeVersion: universe.TreeVersion,
+	}
 	universeRootsAlice, err := clientA.AssetRoots(ctx, rootRequest)
 	require.NoError(t, err)
 	universeRootsBob, err := clientB.AssetRoots(ctx, rootRequest)
@@ -1817,7 +1819,9 @@ func AssertUniverseRootEqualityEventually(t *testing.T,
 	ctx := context.Background()
 
 	err := wait.NoError(func() error {
-		rootRequest := &unirpc.AssetRootRequest{}
+		rootRequest := &unirpc.AssetRootRequest{
+			TreeVersion: universe.TreeVersion,
+		}
 		universeRootsAlice, err := clientA.AssetRoots(ctx, rootRequest)
 		require.NoError(t, err)
 		universeRootsBob, err := clientB.AssetRoots(ctx, rootRequest)
@@ -1870,7 +1874,9 @@ func AssertUniverseRoot(t *testing.T, client unirpc.UniverseClient,
 
 	ctx := context.Background()
 
-	uniRoots, err := client.AssetRoots(ctx, &unirpc.AssetRootRequest{})
+	uniRoots, err := client.AssetRoots(ctx, &unirpc.AssetRootRequest{
+		TreeVersion: universe.TreeVersion,
+	})
 	require.NoError(t, err)
 
 	correctRoot := fn.Any(maps.Values(uniRoots.UniverseRoots), matchingRoot)
@@ -1951,13 +1957,19 @@ func AssertUniverseLeavesEqual(t *testing.T, uniIDs []*unirpc.ID,
 	for _, uniID := range uniIDs {
 		aLeaves, err := a.AssetLeaves(
 			context.Background(),
-			&unirpc.AssetLeavesRequest{Id: uniID},
+			&unirpc.AssetLeavesRequest{
+				Id:          uniID,
+				TreeVersion: universe.TreeVersion,
+			},
 		)
 		require.NoError(t, err)
 
 		bLeaves, err := b.AssetLeaves(
 			context.Background(),
-			&unirpc.AssetLeavesRequest{Id: uniID},
+			&unirpc.AssetLeavesRequest{
+				Id:          uniID,
+				TreeVersion: universe.TreeVersion,
+			},
 		)
 		require.NoError(t, err)
 
@@ -1984,7 +1996,8 @@ func AssertUniverseKeysEqual(t *testing.T, uniIDs []*unirpc.ID,
 		aUniKeys, err := a.AssetLeafKeys(
 			context.Background(),
 			&unirpc.AssetLeafKeysRequest{
-				Id: uniID,
+				Id:          uniID,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 		require.NoError(t, err)
@@ -1992,7 +2005,8 @@ func AssertUniverseKeysEqual(t *testing.T, uniIDs []*unirpc.ID,
 		bUniKeys, err := b.AssetLeafKeys(
 			context.Background(),
 			&unirpc.AssetLeafKeysRequest{
-				Id: uniID,
+				Id:          uniID,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 		require.NoError(t, err)
@@ -2739,8 +2753,9 @@ func assetRoots(ctx context.Context, uni unirpc.UniverseClient,
 		res, err := uni.AssetRoots(
 			ctx,
 			&unirpc.AssetRootRequest{
-				Offset: offset,
-				Limit:  pageSize,
+				Offset:      offset,
+				Limit:       pageSize,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 		if err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/taprpc"
 	"github.com/lightninglabs/taproot-assets/taprpc/mintrpc"
 	unirpc "github.com/lightninglabs/taproot-assets/taprpc/universerpc"
+	"github.com/lightninglabs/taproot-assets/universe"
 	"github.com/stretchr/testify/require"
 )
 
@@ -175,7 +176,8 @@ func mintBatchAssetsTest(
 		ctx := context.Background()
 		uniLeaves, err := alice.AssetLeaves(
 			ctx, &unirpc.AssetLeavesRequest{
-				Id: &collectUniID,
+				Id:          &collectUniID,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 		require.NoError(t, err)
@@ -230,9 +232,10 @@ func fetchAllLeaves(client commands.RpcClientsBundle,
 	for {
 		resp, err := client.AssetLeaves(
 			context.Background(), &unirpc.AssetLeavesRequest{
-				Id:     id,
-				Offset: offset,
-				Limit:  testPageSize,
+				Id:          id,
+				Offset:      offset,
+				Limit:       testPageSize,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 		if err != nil {
@@ -259,9 +262,10 @@ func fetchAllLeafKeys(alice commands.RpcClientsBundle,
 	for {
 		resp, err := alice.AssetLeafKeys(
 			context.Background(), &unirpc.AssetLeafKeysRequest{
-				Id:     id,
-				Offset: offset,
-				Limit:  testPageSize,
+				Id:          id,
+				Offset:      offset,
+				Limit:       testPageSize,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 		if err != nil {

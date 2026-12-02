@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"math"
 	"math/rand"
-	"reflect"
 	"testing"
 	"time"
 
@@ -397,7 +396,7 @@ func TestUniverseIssuanceProofs(t *testing.T) {
 		// root of the SMT.
 		node := leaf.SmtLeafNode()
 		proofRoot, err := issuanceProof.UniverseInclusionProof.Root(
-			targetKey.UniverseKey(), node,
+			issuanceProof.LeafKey.UniverseKey(), node,
 		)
 		require.NoError(t, err)
 		require.True(t, mssmt.IsEqualNode(rootNode, proofRoot))
@@ -409,8 +408,15 @@ func TestUniverseIssuanceProofs(t *testing.T) {
 
 		uniProof := dbProof[0]
 
-		// The proof should have the proper values populated.
-		require.Equal(t, targetKey, uniProof.LeafKey)
+		// The proof should have the proper values populated, with
+		// the leaf keyed by its asset ID.
+		assetKey := universe.NewAssetLeafKey(
+			targetKey, leaf.Asset.ID(),
+		)
+		require.Equal(
+			t, assetKey.UniverseKey(),
+			uniProof.LeafKey.UniverseKey(),
+		)
 		require.True(
 			t, mssmt.IsEqualNode(rootNode, uniProof.UniverseRoot),
 		)
@@ -446,10 +452,15 @@ func TestUniverseIssuanceProofs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, numLeaves, len(mintingKeys))
 
-	// The set of leaves we created above should match what was returned.
+	// The set of leaves we created above should match what was returned,
+	// each keyed by its asset ID.
 	require.True(t, fn.All(mintingKeys, func(e universe.LeafEntry) bool {
 		return fn.Any(testLeaves, func(testLeaf leafWithKey) bool {
-			return reflect.DeepEqual(e.Key, testLeaf.LeafKey)
+			assetKey := universe.NewAssetLeafKey(
+				testLeaf.LeafKey, testLeaf.Leaf.Asset.ID(),
+			)
+
+			return e.Key.UniverseKey() == assetKey.UniverseKey()
 		})
 	}))
 
@@ -1247,10 +1258,10 @@ func TestDeleteProofLeafWithSyncLog(t *testing.T) {
 
 	// Reconstruct the universe ID and leaf key used above.
 	uniID := universe.NewUniIDFromAsset(*testAsset)
-	leafKey := universe.BaseLeafKey{
+	leafKey := universe.NewAssetLeafKey(universe.BaseLeafKey{
 		OutPoint:  annotatedProof.AssetSnapshot.OutPoint,
 		ScriptKey: &testAsset.ScriptKey,
-	}
+	}, testAsset.ID())
 
 	// Create two sync log entries (push + pull) referencing the
 	// universe leaf.
@@ -1329,10 +1340,10 @@ func TestDeleteProofLeafMultiUniverseWithSyncLog(t *testing.T) {
 
 	// Reconstruct universe IDs and leaf keys.
 	uniID1 := universe.NewUniIDFromAsset(*testAsset1)
-	leafKey1 := universe.BaseLeafKey{
+	leafKey1 := universe.NewAssetLeafKey(universe.BaseLeafKey{
 		OutPoint:  proof1.AssetSnapshot.OutPoint,
 		ScriptKey: &testAsset1.ScriptKey,
-	}
+	}, testAsset1.ID())
 
 	uniID2 := universe.NewUniIDFromAsset(*testAsset2)
 
@@ -1342,10 +1353,10 @@ func TestDeleteProofLeafMultiUniverseWithSyncLog(t *testing.T) {
 	require.Equal(t, uniID1.ProofType, uniID2.ProofType,
 		"both universes must share the same proof type")
 
-	leafKey2 := universe.BaseLeafKey{
+	leafKey2 := universe.NewAssetLeafKey(universe.BaseLeafKey{
 		OutPoint:  proof2.AssetSnapshot.OutPoint,
 		ScriptKey: &testAsset2.ScriptKey,
-	}
+	}, testAsset2.ID())
 
 	// Create sync log entries for both universes.
 	_, err := fedStore.UpsertFederationProofSyncLog(
@@ -1766,6 +1777,69 @@ func TestDeleteProofLeaf(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.FetchMultiverseRoot(ctx, multiverseNS)
 	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+// TestDeleteProofLeafSiblings verifies that a key without an asset ID only
+// deletes a leaf it names unambiguously, and that a key the universe doesn't
+// hold leaves the universe untouched.
+func TestDeleteProofLeafSiblings(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	multiverse, _ := newTestMultiverse(t)
+	id := randUniverseID(
+		t, true, withProofType(universe.ProofTypeIssuance),
+	)
+
+	// Two assets of one group share an outpoint and script key.
+	key := randLeafKey(t)
+	gen1 := asset.RandGenesis(t, asset.Normal)
+	gen2 := asset.RandGenesis(t, asset.Normal)
+	leaf1 := randMintingLeaf(t, gen1, id.GroupKey)
+	leaf2 := randMintingLeaf(t, gen2, id.GroupKey)
+
+	_, _, err := multiverse.UpsertProofLeaf(ctx, id, key, &leaf1, nil)
+	require.NoError(t, err)
+	_, _, err = multiverse.UpsertProofLeaf(ctx, id, key, &leaf2, nil)
+	require.NoError(t, err)
+
+	// The key without an asset ID names both leaves, so it deletes
+	// neither.
+	_, err = multiverse.DeleteProofLeaf(ctx, id, key)
+	require.ErrorIs(t, err, universe.ErrAmbiguousLeafKey)
+
+	proofs, err := multiverse.FetchProofLeaf(ctx, id, key)
+	require.NoError(t, err)
+	require.Len(t, proofs, 2)
+
+	// A key the universe doesn't hold is reported, and changes nothing.
+	rootBefore, err := multiverse.UniverseRootNode(ctx, id)
+	require.NoError(t, err)
+
+	_, err = multiverse.DeleteProofLeaf(ctx, id, randLeafKey(t))
+	require.ErrorIs(t, err, universe.ErrNoUniverseProofFound)
+
+	rootAfter, err := multiverse.UniverseRootNode(ctx, id)
+	require.NoError(t, err)
+	require.True(t, mssmt.IsEqualNode(rootBefore.Node, rootAfter.Node))
+
+	// The asset ID selects a single leaf.
+	key1 := universe.NewAssetLeafKey(key, leaf1.Asset.ID())
+	_, err = multiverse.DeleteProofLeaf(ctx, id, key1)
+	require.NoError(t, err)
+
+	proofs, err = multiverse.FetchProofLeaf(ctx, id, key)
+	require.NoError(t, err)
+	require.Len(t, proofs, 1)
+	require.Equal(t, leaf2.Asset.ID(), proofs[0].Leaf.Asset.ID())
+	require.True(t, proofs[0].VerifyRoot(proofs[0].UniverseRoot))
+
+	// With one leaf left, the key without an asset ID names it.
+	_, err = multiverse.DeleteProofLeaf(ctx, id, key)
+	require.NoError(t, err)
+
+	_, err = multiverse.FetchProofLeaf(ctx, id, key)
+	require.ErrorIs(t, err, universe.ErrNoUniverseProofFound)
 }
 
 // TestDeleteProofLeafMultiUniverse verifies that deleting the last

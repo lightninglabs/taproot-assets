@@ -6823,6 +6823,10 @@ func (r *RPCServer) MultiverseRoot(ctx context.Context,
 	req *unirpc.MultiverseRootRequest) (*unirpc.MultiverseRootResponse,
 	error) {
 
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
+	}
+
 	proofType, err := UnmarshalUniProofType(req.ProofType)
 	if err != nil {
 		return nil, fmt.Errorf("invalid req."+
@@ -6905,6 +6909,10 @@ func validatePage(offset, limit int32) error {
 // asset. These roots represent the supply/audit state for each known asset.
 func (r *RPCServer) AssetRoots(ctx context.Context,
 	req *unirpc.AssetRootRequest) (*unirpc.AssetRootResponse, error) {
+
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
+	}
 
 	if err := validatePage(req.Offset, req.Limit); err != nil {
 		return nil, fmt.Errorf("invalid page "+
@@ -7116,6 +7124,10 @@ func UnmarshalUniID(rpcID *unirpc.ID) (universe.Identifier, error) {
 func (r *RPCServer) QueryAssetRoots(ctx context.Context,
 	req *unirpc.AssetRootQuery) (*unirpc.QueryRootResponse, error) {
 
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
+	}
+
 	universeID, err := UnmarshalUniID(req.Id)
 	if err != nil {
 		return nil, fmt.Errorf("unmarshal "+
@@ -7320,32 +7332,48 @@ func (r *RPCServer) DeleteAssetLeaf(ctx context.Context,
 			"universe key: %w", err)
 	}
 
+	universeID, leafKey, err = r.canonicalUniverseKey(
+		ctx, universeID, leafKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	rpcsLog.Debugf("Deleting asset leaf for %v",
 		universeID.StringForLog())
 
 	// If the universe proof type is unspecified, we'll delete
-	// the leaf from both the issuance and transfer trees.
+	// the leaf from whichever of the issuance and transfer trees holds it.
 	if universeID.ProofType == universe.ProofTypeUnspecified {
-		universeID.ProofType = universe.ProofTypeIssuance
-		_, err = r.cfg.UniverseArchive.DeleteLeaf(
-			ctx, universeID, leafKey,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("delete "+
-				"issuance leaf (uni=%v, leaf_key=%x): %w",
-				universeID.StringForLog(),
-				leafKey.UniverseKey(), err)
+		proofTypes := []universe.ProofType{
+			universe.ProofTypeIssuance, universe.ProofTypeTransfer,
 		}
 
-		universeID.ProofType = universe.ProofTypeTransfer
-		_, err = r.cfg.UniverseArchive.DeleteLeaf(
-			ctx, universeID, leafKey,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("delete "+
-				"transfer leaf (uni=%v, leaf_key=%x): %w",
-				universeID.StringForLog(),
-				leafKey.UniverseKey(), err)
+		var deleted bool
+		for _, proofType := range proofTypes {
+			universeID.ProofType = proofType
+			_, err = r.cfg.UniverseArchive.DeleteLeaf(
+				ctx, universeID, leafKey,
+			)
+			switch {
+			case errors.Is(err, universe.ErrNoUniverseProofFound):
+				continue
+
+			case err != nil:
+				return nil, fmt.Errorf("delete %v leaf "+
+					"(uni=%v, leaf_key=%x): %w", proofType,
+					universeID.StringForLog(),
+					leafKey.UniverseKey(), err)
+			}
+
+			deleted = true
+		}
+
+		if !deleted {
+			return nil, fmt.Errorf("delete leaf (uni=%v, "+
+				"leaf_key=%x): %w", universeID.StringForLog(),
+				leafKey.UniverseKey(),
+				universe.ErrNoUniverseProofFound)
 		}
 
 		return &unirpc.DeleteAssetLeafResponse{}, nil
@@ -7365,7 +7393,7 @@ func (r *RPCServer) DeleteAssetLeaf(ctx context.Context,
 }
 
 func marshalLeafKey(leafKey universe.LeafKey) *unirpc.AssetKey {
-	return &unirpc.AssetKey{
+	rpcKey := &unirpc.AssetKey{
 		Outpoint: &unirpc.AssetKey_OpStr{
 			OpStr: leafKey.LeafOutPoint().String(),
 		},
@@ -7375,6 +7403,15 @@ func marshalLeafKey(leafKey universe.LeafKey) *unirpc.AssetKey {
 			),
 		},
 	}
+
+	if key, ok := leafKey.(universe.UniqueLeafKey); ok {
+		assetID := key.LeafAssetID()
+		rpcKey.Asset = &unirpc.AssetKey_AssetId{
+			AssetId: assetID[:],
+		}
+	}
+
+	return rpcKey
 }
 
 // AssetLeafKeys queries for the set of Universe keys associated with a given
@@ -7388,6 +7425,10 @@ func (r *RPCServer) AssetLeafKeys(ctx context.Context,
 
 	if req == nil {
 		return nil, fmt.Errorf("request must be set")
+	}
+
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
 	}
 
 	universeID, err := UnmarshalUniID(req.Id)
@@ -7512,6 +7553,10 @@ func (r *RPCServer) AssetLeaves(ctx context.Context,
 
 	if req == nil {
 		return nil, fmt.Errorf("request must be set")
+	}
+
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
 	}
 
 	universeID, err := UnmarshalUniID(req.Id)
@@ -7660,7 +7705,37 @@ func unmarshalLeafKey(key *unirpc.AssetKey) (universe.LeafKey, error) {
 			"op_str, op) must be set")
 	}
 
-	return leafKey, nil
+	// An asset ID narrows the key down to a single asset's leaf.
+	var assetIDBytes []byte
+	switch {
+	case key.GetAssetId() != nil:
+		assetIDBytes = key.GetAssetId()
+
+	case key.GetAssetIdStr() != "":
+		var err error
+		assetIDBytes, err = hex.DecodeString(key.GetAssetIdStr())
+		if err != nil {
+			return leafKey, fmt.Errorf("hex-decode leaf_key."+
+				"asset_id_str (%q): %w", key.GetAssetIdStr(),
+				err)
+		}
+
+	default:
+		return leafKey, nil
+	}
+
+	if len(assetIDBytes) != sha256.Size {
+		return leafKey, fmt.Errorf("leaf_key.asset_id must be %d "+
+			"bytes", sha256.Size)
+	}
+
+	var assetID asset.ID
+	copy(assetID[:], assetIDBytes)
+
+	return universe.AssetLeafKey{
+		BaseLeafKey: leafKey,
+		AssetID:     assetID,
+	}, nil
 }
 
 // marshalMssmtProof marshals a MS-SMT proof into the RPC form.
@@ -7675,9 +7750,10 @@ func marshalMssmtProof(proof *mssmt.Proof) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// marshalUniverseProofLeaf marshals a universe proof leaf into the RPC form.
+// marshalUniverseProofLeaf marshals a universe proof leaf held by the given
+// universe into the RPC form.
 func (r *RPCServer) marshalUniverseProofLeaf(ctx context.Context,
-	req *unirpc.UniverseKey,
+	req *unirpc.UniverseKey, uniID universe.Identifier,
 	proof *universe.Proof) (*unirpc.AssetProofResponse, error) {
 
 	uniProof, err := marshalMssmtProof(proof.UniverseInclusionProof)
@@ -7705,7 +7781,10 @@ func (r *RPCServer) marshalUniverseProofLeaf(ctx context.Context,
 	}
 
 	uniRoot.AssetName = assetLeaf.Asset.AssetGenesis.Name
-	uniRoot.Id = req.Id
+	uniRoot.Id, err = MarshalUniID(uniID)
+	if err != nil {
+		return nil, err
+	}
 
 	// Marshal multiverse specific fields.
 	multiverseRoot := marshalMssmtNode(proof.MultiverseRoot)
@@ -7797,6 +7876,13 @@ func (r *RPCServer) QueryProof(ctx context.Context,
 			"key: %w", err)
 	}
 
+	universeID, leafKey, err = r.canonicalUniverseKey(
+		ctx, universeID, leafKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	firstProof, err := r.queryProof(ctx, universeID, leafKey)
 	if err != nil {
 		// Transient contention on the universe — concurrent inserts
@@ -7829,7 +7915,44 @@ func (r *RPCServer) QueryProof(ctx context.Context,
 			leafKey.UniverseKey(), err)
 	}
 
-	return r.marshalUniverseProofLeaf(ctx, req, firstProof)
+	return r.marshalUniverseProofLeaf(ctx, req, universeID, firstProof)
+}
+
+// canonicalUniverseKey resolves a query on a grouped asset's ID universe to the
+// asset's group universe, which holds its leaves. The asset ID then narrows the
+// leaf key down to that asset's leaf. Other queries are returned unchanged.
+func (r *RPCServer) canonicalUniverseKey(ctx context.Context,
+	uniID universe.Identifier, leafKey universe.LeafKey) (
+	universe.Identifier, universe.LeafKey, error) {
+
+	if uniID.GroupKey != nil {
+		return uniID, leafKey, nil
+	}
+
+	assetGroup, err := r.cfg.TapAddrBook.QueryAssetGroupByID(
+		ctx, uniID.AssetID,
+	)
+	switch {
+	case errors.Is(err, address.ErrAssetGroupUnknown):
+		return uniID, leafKey, nil
+
+	case err != nil:
+		return uniID, leafKey, fmt.Errorf("asset group lookup "+
+			"failed: %w", err)
+
+	case assetGroup.GroupKey == nil:
+		return uniID, leafKey, nil
+	}
+
+	groupID := universe.Identifier{
+		GroupKey:  &assetGroup.GroupPubKey,
+		ProofType: uniID.ProofType,
+	}
+	if _, ok := leafKey.(universe.UniqueLeafKey); !ok {
+		leafKey = universe.NewAssetLeafKey(leafKey, uniID.AssetID)
+	}
+
+	return groupID, leafKey, nil
 }
 
 // queryProof attempts to query for an issuance or transfer proof for a given
@@ -8123,6 +8246,10 @@ func (r *RPCServer) InsertProof(ctx context.Context,
 			err)
 	}
 
+	// A grouped asset's leaves are held by its group universe, which the
+	// checks below apply to.
+	universeID = universe.CanonicalUniID(universeID, assetLeaf.Asset)
+
 	// Ensure proof insert is enabled for the given universe.
 	syncConfigs, err := r.cfg.UniverseFederation.QuerySyncConfigs(ctx)
 	if err != nil {
@@ -8161,7 +8288,9 @@ func (r *RPCServer) InsertProof(ctx context.Context,
 	rpcsLog.Debugf("[InsertProof]: proof inserted, new universe root: %x",
 		universeRootHash[:])
 
-	return r.marshalUniverseProofLeaf(ctx, req.Key, newUniverseState)
+	return r.marshalUniverseProofLeaf(
+		ctx, req.Key, universeID, newUniverseState,
+	)
 }
 
 // PushProof attempts to query the local universe for a proof specified by a
@@ -8191,6 +8320,13 @@ func (r *RPCServer) PushProof(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("unmarshal universe "+
 			"key: %w", err)
+	}
+
+	universeID, leafKey, err = r.canonicalUniverseKey(
+		ctx, universeID, leafKey,
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	// Try to fetch the requested proof from the local universe.
@@ -8258,8 +8394,21 @@ func (r *RPCServer) Info(ctx context.Context,
 	_ *unirpc.InfoRequest) (*unirpc.InfoResponse, error) {
 
 	return &unirpc.InfoResponse{
-		RuntimeId: r.cfg.RuntimeID,
+		RuntimeId:   r.cfg.RuntimeID,
+		TreeVersion: universe.TreeVersion,
 	}, nil
+}
+
+// checkTreeVersion returns an error for a request that compares universe
+// trees without naming the tree version this server serves.
+func checkTreeVersion(version uint32) error {
+	if version == universe.TreeVersion {
+		return nil
+	}
+
+	return status.Errorf(codes.FailedPrecondition, "universe tree version "+
+		"%d required, got %d: upgrade the client", universe.TreeVersion,
+		version)
 }
 
 // unmarshalUniverseSyncType maps an RPC universe sync type into a concrete
@@ -8417,6 +8566,10 @@ var syncDeltaByteBudget = 3 * 1024 * 1024
 // not a count of exported items.
 func (r *RPCServer) SyncDelta(ctx context.Context,
 	req *unirpc.SyncDeltaRequest) (*unirpc.SyncDeltaResponse, error) {
+
+	if err := checkTreeVersion(req.TreeVersion); err != nil {
+		return nil, err
+	}
 
 	pageSize := req.PageSize
 	switch {
