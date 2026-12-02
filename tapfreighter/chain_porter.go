@@ -30,6 +30,7 @@ import (
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/lightningnetwork/lnd/lnwallet/chainfee"
+	"github.com/lightningnetwork/lnd/multimutex"
 )
 
 const (
@@ -37,6 +38,16 @@ const (
 	// we expect a send fragment to be valid for after its claimed outpoint
 	// has been spent. This is roughly equivalent to 90 days.
 	DefaultSendFragmentExpiryDelta = 12_960
+
+	// defaultBroadcastRetryInterval is the default cadence at which the
+	// porter retries broadcasting pending transfers that do not yet have a
+	// durable broadcast timestamp.
+	defaultBroadcastRetryInterval = 15 * time.Second
+
+	// deliveredAnchoringsBuffer bounds queued confirmation delivery
+	// notifications forwarded to the background loop for resuming
+	// driverless parcels.
+	deliveredAnchoringsBuffer = 256
 )
 
 // VerifiedProofImporter is used to import verified proofs into the local proof
@@ -153,6 +164,11 @@ type ChainPorterConfig struct {
 	// key for a given asset, which is required for creating supply
 	// commitments.
 	DelegationKeyChecker address.DelegationKeyChecker
+
+	// BroadcastRetryInterval sets how often the porter retries
+	// broadcasting pending transfers that have not yet recorded a durable
+	// broadcast timestamp. Zero uses defaultBroadcastRetryInterval.
+	BroadcastRetryInterval time.Duration
 }
 
 // ChainPorter is the main sub-system of the tapfreighter package. The porter
@@ -178,6 +194,21 @@ type ChainPorter struct {
 	// by the re-org watcher's delivery listener.
 	waiters *tapreorg.DeliveryWaiters
 
+	// broadcastMtx serializes broadcast and pre-broadcast abandonment
+	// attempts per anchor txid across the state machine, periodic retry
+	// loop, and RPC replay path.
+	broadcastMtx *multimutex.Mutex[chainhash.Hash]
+
+	// activeParcels tracks anchor txids that currently have a live
+	// advanceState driver goroutine, guarded by activeParcelsMtx.
+	activeParcelsMtx sync.Mutex
+	activeParcels    map[chainhash.Hash]struct{}
+
+	// deliveredAnchorings carries anchoring IDs whose Witnessed/Buried
+	// phase was delivered so the background loop can resume any pending
+	// parcel that lost its driver on an ambiguous broadcast error.
+	deliveredAnchorings chan tapreorg.AnchoringID
+
 	// subscriberMtx guards the subscribers map.
 	subscriberMtx sync.Mutex
 
@@ -195,6 +226,11 @@ func NewChainPorter(cfg *ChainPorterConfig) *ChainPorter {
 		outboundParcels: make(chan Parcel),
 		subscribers:     subscribers,
 		waiters:         tapreorg.NewDeliveryWaiters(),
+		broadcastMtx:    multimutex.NewMutex[chainhash.Hash](),
+		activeParcels:   make(map[chainhash.Hash]struct{}),
+		deliveredAnchorings: make(
+			chan tapreorg.AnchoringID, deliveredAnchoringsBuffer,
+		),
 		ContextGuard: &fn.ContextGuard{
 			DefaultTimeout: tapgarden.DefaultTimeout,
 			Quit:           make(chan struct{}),
@@ -214,9 +250,11 @@ func (p *ChainPorter) Start() error {
 			return
 		}
 
-		// Start the main chain porter goroutine.
-		p.Wg.Add(1)
+		// Start the main chain porter goroutine and the periodic
+		// broadcast retry loop.
+		p.Wg.Add(2)
 		go p.mainEventLoop()
+		go p.broadcastLoop()
 
 		startErr = p.resumePendingParcels()
 	})
@@ -513,6 +551,384 @@ func (p *ChainPorter) QueryParcels(ctx context.Context,
 	)
 }
 
+// isDoubleSpendErr reports whether err represents a double-spend rejection from
+// the chain backend, either directly or across the lnd gRPC boundary.
+func isDoubleSpendErr(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	return errors.Is(err, lnwallet.ErrDoubleSpend) ||
+		fn.IsRpcErr(err, lnwallet.ErrDoubleSpend)
+}
+
+// isAnchoringAbandoned reports whether the re-org watcher has already sensed or
+// delivered an Abandoned phase for the given anchor transaction.
+func (p *ChainPorter) isAnchoringAbandoned(ctx context.Context,
+	anchorTxid chainhash.Hash) (bool, error) {
+
+	if p.cfg.AnchoringWatcher == nil {
+		return false, nil
+	}
+
+	anchoring, err := p.cfg.AnchoringWatcher.LookupByMatchKey(
+		ctx, PorterSiteID, anchorTxid.CloneBytes(),
+	)
+	if err != nil {
+		return false, fmt.Errorf("unable to look up anchoring for %v: "+
+			"%w", anchorTxid, err)
+	}
+	if anchoring == nil {
+		return false, nil
+	}
+
+	_, sensedAbandoned := anchoring.Phase.(tapreorg.Abandoned)
+	_, deliveredAbandoned := anchoring.DeliveredPhase.(tapreorg.Abandoned)
+
+	return sensedAbandoned || deliveredAbandoned, nil
+}
+
+// EnsureBroadcast ensures that the given recorded parcel has been broadcast if
+// it still requires publication, or returns an error if the transfer has been
+// abandoned, superseded, or fails to publish.
+func (p *ChainPorter) EnsureBroadcast(ctx context.Context,
+	parcel *OutboundParcel) error {
+
+	if parcel == nil || parcel.AnchorTx == nil {
+		return fmt.Errorf("parcel anchor transaction is nil")
+	}
+
+	txHash := parcel.AnchorTx.TxHash()
+	if parcel.Abandoned {
+		return fmt.Errorf("transfer %v: %w", txHash,
+			ErrTransferAbandoned)
+	}
+	if parcel.Superseded {
+		return fmt.Errorf("transfer %v: %w", txHash,
+			ErrTransferSuperseded)
+	}
+	if parcel.AnchorTxBlockHash.IsSome() {
+		return nil
+	}
+
+	abandoned, err := p.isAnchoringAbandoned(ctx, txHash)
+	if err != nil {
+		return err
+	}
+	if abandoned {
+		parcel.Abandoned = true
+		return fmt.Errorf("transfer %v: %w", txHash,
+			ErrTransferAbandoned)
+	}
+
+	if parcel.SkipAnchorTxBroadcast || parcel.BroadcastAt.IsSome() {
+		return nil
+	}
+
+	err = p.ensureBroadcast(ctx, parcel)
+	if err != nil {
+		return err
+	}
+
+	// Ensure a parcel driver is active to wait for confirmation and deliver
+	// proofs in case the original submission's driver exited when broadcast
+	// previously failed.
+	p.ensureParcelDriver(parcel)
+
+	return nil
+}
+
+// ensureBroadcast publishes a pending parcel's anchor transaction if it does
+// not yet have a durable broadcast fact, then records broadcast_at. It is
+// serialized per anchor txid and safe to repeat across the state machine, the
+// periodic retry loop, and RPC replay.
+func (p *ChainPorter) ensureBroadcast(ctx context.Context,
+	parcel *OutboundParcel) error {
+
+	txHash := parcel.AnchorTx.TxHash()
+
+	p.broadcastMtx.Lock(txHash)
+	defer p.broadcastMtx.Unlock(txHash)
+
+	// Re-check durable transfer state under the per-txid lock so a
+	// concurrent broadcastLoop pass, watcher abandonment, or retry cannot
+	// race with us.
+	if p.cfg.ExportLog != nil {
+		state, err := p.cfg.ExportLog.FetchTransferState(ctx, txHash)
+		if err != nil && !errors.Is(err, ErrTransferNotFound) {
+			return fmt.Errorf("unable to fetch transfer state "+
+				"for %v: %w", txHash, err)
+		}
+		if err == nil {
+			if state.Abandoned {
+				parcel.Abandoned = true
+				parcel.Superseded = true
+				return fmt.Errorf("transfer %v: %w", txHash,
+					ErrTransferAbandoned)
+			}
+			if state.Superseded {
+				parcel.Superseded = true
+				return fmt.Errorf("transfer %v: %w", txHash,
+					ErrTransferSuperseded)
+			}
+			if state.Confirmed {
+				return nil
+			}
+			if state.BroadcastAt.IsSome() {
+				parcel.BroadcastAt = state.BroadcastAt
+				return nil
+			}
+		}
+	}
+
+	abandoned, err := p.isAnchoringAbandoned(ctx, txHash)
+	if err != nil {
+		return err
+	}
+	if abandoned {
+		parcel.Abandoned = true
+		return fmt.Errorf("transfer %v: %w", txHash,
+			ErrTransferAbandoned)
+	}
+
+	if parcel.SkipAnchorTxBroadcast {
+		return nil
+	}
+
+	err = p.importLocalAddresses(ctx, parcel)
+	if err != nil {
+		return fmt.Errorf("unable to import local addresses: %w", err)
+	}
+
+	log.Infof("Broadcasting new transfer tx, txid=%v", txHash)
+
+	err = p.cfg.ChainBridge.PublishTransaction(
+		ctx, parcel.AnchorTx, TransferTxLabel,
+	)
+	switch {
+	case isDoubleSpendErr(err):
+		// A double-spend rejection before the transaction was ever
+		// broadcast means its inputs are already spent and this anchor
+		// cannot succeed. Permanently abandon the unbroadcast transfer
+		// and release its asset input leases so it is never retried and
+		// replays report the failure.
+		if p.cfg.ExportLog != nil {
+			abandonErr := p.cfg.ExportLog.
+				AbandonUnbroadcastTransfer(ctx, txHash)
+			if abandonErr != nil {
+				log.Errorf("Unable to abandon double-spent "+
+					"transfer %v: %v", txHash, abandonErr)
+			} else {
+				parcel.Abandoned = true
+				parcel.Superseded = true
+			}
+		}
+
+		return fmt.Errorf("unable to broadcast transaction %v: %w: %w",
+			txHash, ErrTransferAbandoned, err)
+
+	case err != nil:
+		return fmt.Errorf("unable to broadcast transaction %v: %w",
+			txHash, err)
+	}
+
+	broadcastAt := time.Now().UTC().Truncate(time.Second)
+	if p.cfg.ExportLog != nil {
+		err := p.cfg.ExportLog.MarkTransferBroadcast(
+			ctx, txHash, broadcastAt,
+		)
+		if err != nil {
+			// The transaction was already accepted by the network;
+			// log and keep going so we do not misreport a
+			// successful broadcast as failed. Re-publishing is
+			// idempotent and will persist broadcast_at on the next
+			// pass if needed.
+			log.Warnf("Unable to record broadcast_at for transfer "+
+				"%v: %v", txHash, err)
+		} else {
+			parcel.BroadcastAt = fn.Some(broadcastAt)
+		}
+	} else {
+		parcel.BroadcastAt = fn.Some(broadcastAt)
+	}
+
+	return nil
+}
+
+// trackActiveParcel marks txHash as having a live advanceState driver. It
+// returns false if another driver is already active for txHash.
+func (p *ChainPorter) trackActiveParcel(txHash chainhash.Hash) bool {
+	p.activeParcelsMtx.Lock()
+	defer p.activeParcelsMtx.Unlock()
+
+	if _, exists := p.activeParcels[txHash]; exists {
+		return false
+	}
+
+	p.activeParcels[txHash] = struct{}{}
+	return true
+}
+
+// untrackActiveParcel removes txHash from the set of live parcel drivers.
+func (p *ChainPorter) untrackActiveParcel(txHash chainhash.Hash) {
+	p.activeParcelsMtx.Lock()
+	defer p.activeParcelsMtx.Unlock()
+
+	delete(p.activeParcels, txHash)
+}
+
+// isActiveParcel reports whether txHash currently has a live parcel driver.
+func (p *ChainPorter) isActiveParcel(txHash chainhash.Hash) bool {
+	p.activeParcelsMtx.Lock()
+	defer p.activeParcelsMtx.Unlock()
+
+	_, exists := p.activeParcels[txHash]
+	return exists
+}
+
+// startParcelDriver launches advanceState for pkg, ensuring that at most one
+// driver runs for an already-persisted anchor txid.
+func (p *ChainPorter) startParcelDriver(pkg *sendPackage,
+	kit *parcelKit) bool {
+
+	if pkg.OutboundPkg != nil && pkg.OutboundPkg.AnchorTx != nil {
+		txHash := pkg.OutboundPkg.AnchorTx.TxHash()
+		if !p.trackActiveParcel(txHash) {
+			return false
+		}
+		pkg.trackedTxHash = fn.Some(txHash)
+	}
+
+	go p.advanceState(pkg, kit)
+	return true
+}
+
+// ensureParcelDriver starts a PendingParcel driver for parcel if no driver is
+// currently active for its anchor txid.
+func (p *ChainPorter) ensureParcelDriver(parcel *OutboundParcel) {
+	if parcel == nil || parcel.AnchorTx == nil {
+		return
+	}
+
+	pendingParcel := NewPendingParcel(parcel.Copy())
+	p.startParcelDriver(pendingParcel.pkg(), pendingParcel.kit())
+}
+
+// broadcastLoop periodically retries broadcasting pending transfers that do not
+// yet have a durable broadcast timestamp, and resumes any confirmed pending
+// parcel whose driver exited before confirmation.
+func (p *ChainPorter) broadcastLoop() {
+	defer p.Wg.Done()
+
+	if p.cfg.ExportLog == nil {
+		return
+	}
+
+	ctx, cancel := p.WithCtxQuitNoTimeout()
+	defer cancel()
+
+	interval := p.cfg.BroadcastRetryInterval
+	if interval <= 0 {
+		interval = defaultBroadcastRetryInterval
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			p.retryUnbroadcastParcels(ctx)
+
+		case id := <-p.deliveredAnchorings:
+			p.resumeDeliveredAnchoring(ctx, id)
+
+		case <-p.Quit:
+			return
+		}
+	}
+}
+
+// retryUnbroadcastParcels attempts ensureBroadcast for every pending,
+// self-published transfer that has no durable broadcast timestamp yet.
+func (p *ChainPorter) retryUnbroadcastParcels(ctx context.Context) {
+	parcels, err := p.cfg.ExportLog.UnbroadcastParcels(ctx)
+	if err != nil {
+		log.Warnf("Unable to query unbroadcast pending parcels: %v",
+			err)
+		return
+	}
+
+	for _, parcel := range parcels {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		txHash := parcel.AnchorTx.TxHash()
+		err := p.ensureBroadcast(ctx, parcel)
+		if err != nil {
+			if errors.Is(err, ErrTransferAbandoned) ||
+				errors.Is(err, ErrTransferSuperseded) {
+
+				log.Infof("Stopped retrying broadcast for "+
+					"transfer %v: %v", txHash, err)
+			} else {
+				log.Warnf("Broadcast retry failed for "+
+					"transfer %v: %v", txHash, err)
+			}
+			continue
+		}
+
+		p.ensureParcelDriver(parcel)
+	}
+}
+
+// resumeDeliveredAnchoring ensures that a confirmed anchoring whose transfer is
+// still pending (for example, after an ambiguous broadcast timeout) has a live
+// parcel driver to import proofs and deliver them to recipients.
+func (p *ChainPorter) resumeDeliveredAnchoring(ctx context.Context,
+	id tapreorg.AnchoringID) {
+
+	if p.cfg.AnchoringWatcher == nil || p.cfg.ExportLog == nil {
+		return
+	}
+
+	anchoring, err := p.cfg.AnchoringWatcher.Anchoring(ctx, id)
+	if err != nil {
+		log.Warnf("Unable to fetch delivered anchoring %d: %v", id, err)
+		return
+	}
+
+	blob, err := decodePorterBlob(anchoring.Payload)
+	if err != nil {
+		log.Warnf("Unable to decode delivered anchoring %d payload: %v",
+			id, err)
+		return
+	}
+
+	if p.isActiveParcel(blob.AnchorTxid) {
+		return
+	}
+
+	parcels, err := p.cfg.ExportLog.QueryParcels(
+		ctx, &blob.AnchorTxid, true,
+	)
+	if err != nil {
+		log.Warnf("Unable to query pending parcel for delivered "+
+			"anchoring %d (%v): %v", id, blob.AnchorTxid, err)
+		return
+	}
+	if len(parcels) == 0 {
+		return
+	}
+
+	log.Infof("Resuming confirmed parcel without active driver "+
+		"(anchor_txid=%v)", blob.AnchorTxid)
+	p.ensureParcelDriver(parcels[0])
+}
+
 // mainEventLoop is the main goroutine of the ChainPorter. This takes a parcel
 // requests, and attempt to complete a transfer. A response is sent back to the
 // caller if a transfer can be completed. Otherwise, an error is returned.
@@ -531,7 +947,7 @@ func (p *ChainPorter) mainEventLoop() {
 			// possible in its own goroutine. The status will be
 			// reported through the different channels of the send
 			// package.
-			go p.advanceState(sendPkg, outboundParcel.kit())
+			p.startParcelDriver(sendPkg, outboundParcel.kit())
 
 		case <-p.Quit:
 			return
@@ -543,6 +959,12 @@ func (p *ChainPorter) mainEventLoop() {
 //
 // NOTE: This method MUST be called as a goroutine.
 func (p *ChainPorter) advanceState(pkg *sendPackage, kit *parcelKit) {
+	defer func() {
+		pkg.trackedTxHash.WhenSome(func(h chainhash.Hash) {
+			p.untrackActiveParcel(h)
+		})
+	}()
+
 	// Continue state transitions whilst state complete has not yet
 	// been reached.
 	for pkg.SendState <= SendStateComplete {
@@ -1825,6 +2247,16 @@ func (p *ChainPorter) stateStep(currentPkg sendPackage) (*sendPackage, error) {
 
 		log.Infof("Committing pending parcel to disk")
 
+		// Track this parcel as active before committing it to disk so
+		// the periodic broadcast loop cannot spawn a duplicate driver
+		// while this state machine transitions to SendStateBroadcast.
+		txHash := parcel.AnchorTx.TxHash()
+		if currentPkg.trackedTxHash.IsNone() &&
+			p.trackActiveParcel(txHash) {
+
+			currentPkg.trackedTxHash = fn.Some(txHash)
+		}
+
 		// Write the parcel to disk as a pending parcel. This step also
 		// records the transfer details (e.g., reference to the anchor
 		// transaction ID, transfer outputs and inputs) to the database.
@@ -1841,6 +2273,12 @@ func (p *ChainPorter) stateStep(currentPkg sendPackage) (*sendPackage, error) {
 			currentPkg.AnchoringID = anchoringID
 		}
 		if err != nil {
+			currentPkg.trackedTxHash.WhenSome(
+				func(h chainhash.Hash) {
+					p.untrackActiveParcel(h)
+				},
+			)
+			currentPkg.trackedTxHash = fn.None[chainhash.Hash]()
 			p.unlockInputs(ctx, &currentPkg)
 
 			return nil, fmt.Errorf("unable to write send pkg to "+
@@ -1859,20 +2297,23 @@ func (p *ChainPorter) stateStep(currentPkg sendPackage) (*sendPackage, error) {
 		ctx, cancel := p.WithCtxQuitNoTimeout()
 		defer cancel()
 
-		err := p.importLocalAddresses(ctx, currentPkg.OutboundPkg)
-		if err != nil {
-			p.unlockInputs(ctx, &currentPkg)
-
-			return nil, fmt.Errorf("unable to import local "+
-				"addresses: %w", err)
-		}
-
 		// If the skip flag is set, another system (the lnd sweeper
 		// for force-close sweeps, the channel arbitrator or peer flow
 		// for commitment and cooperative close transactions, or an
 		// external packager) owns broadcast and rebroadcast of this
-		// transaction. We only record and watch it.
+		// transaction. We only import local addresses, record, and
+		// watch it.
 		if currentPkg.OutboundPkg.SkipAnchorTxBroadcast {
+			err := p.importLocalAddresses(
+				ctx, currentPkg.OutboundPkg,
+			)
+			if err != nil {
+				p.unlockInputs(ctx, &currentPkg)
+
+				return nil, fmt.Errorf("unable to import "+
+					"local addresses: %w", err)
+			}
+
 			log.Infof("Skip anchor broadcast flag set; not "+
 				"publishing txid=%v, transitioning to "+
 				"WaitTxConf state",
@@ -1882,35 +2323,17 @@ func (p *ChainPorter) stateStep(currentPkg sendPackage) (*sendPackage, error) {
 			return &currentPkg, nil
 		}
 
-		txHash := currentPkg.OutboundPkg.AnchorTx.TxHash()
-		log.Infof("Broadcasting new transfer tx, txid=%v", txHash)
+		err := p.ensureBroadcast(ctx, currentPkg.OutboundPkg)
+		if err != nil {
+			// If the transaction was rejected as a double spend
+			// before broadcast, release any BTC fee-sponsoring
+			// inputs we locked in lnd's wallet; asset leases were
+			// already released when the transfer was abandoned.
+			if errors.Is(err, ErrTransferAbandoned) {
+				p.unlockInputs(ctx, &currentPkg)
+			}
 
-		// With the public key imported, we can now broadcast to the
-		// network.
-		err = p.cfg.ChainBridge.PublishTransaction(
-			ctx, currentPkg.OutboundPkg.AnchorTx, TransferTxLabel,
-		)
-		switch {
-		case errors.Is(err, lnwallet.ErrDoubleSpend):
-			// A double spend error means the transaction will never
-			// make it into the mempool or chain, so we'll never be
-			// able to confirm it. At this point we should probably
-			// put the transfer in a failed state and not re-try on
-			// next startup... But since we don't have that state
-			// yet, we just return an error here. But what we can do
-			// is release any fee sponsoring inputs we selected from
-			// lnd's wallet to avoid locking up balance.
-			//
-			// TODO(guggero): Put this transfer into a failed state
-			// and don't retry on next startup.
-			p.unlockInputs(ctx, &currentPkg)
-
-			return nil, fmt.Errorf("unable to broadcast "+
-				"transaction %v: %w", txHash, err)
-
-		case err != nil:
-			return nil, fmt.Errorf("unable to broadcast "+
-				"transaction %v: %w", txHash, err)
+			return nil, err
 		}
 
 		// Set send state to the next state to evaluate.

@@ -17,6 +17,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/tapnode"
 	"github.com/lightninglabs/taproot-assets/tapreorg"
 	"github.com/lightningnetwork/lnd/chainntnfs"
+	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/lightningnetwork/lnd/lnwallet/chainfee"
 )
 
@@ -363,6 +364,10 @@ func (l *LndRpcChainBridge) PublishTransaction(ctx context.Context,
 			)
 		},
 	)
+	if fn.IsRpcErr(err, lnwallet.ErrDoubleSpend) {
+		return fmt.Errorf("%w: %w", lnwallet.ErrDoubleSpend, err)
+	}
+
 	return err
 }
 

@@ -39,6 +39,7 @@ import (
 	"github.com/lightningnetwork/lnd/lntest"
 	"github.com/lightningnetwork/lnd/lntest/node"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 // testPsbtScriptHashLockSend tests that we can properly send assets with a hash
@@ -2957,12 +2958,12 @@ func testPsbtExternalCommit(t *harnessTest) {
 	transferLabel := "itest-psbt-external-commit"
 
 	// Subscribe to the send event stream so we can verify the sender's
-	// state transitions during this test.
+	// state transitions during this test. The label is left unfiltered,
+	// because the overlapping submissions below carry different labels.
 	ctx, streamCancel := context.WithCancel(ctx)
+	defer streamCancel()
 	stream, err := aliceTapd.SubscribeSendEvents(
-		ctx, &taprpc.SubscribeSendEventsRequest{
-			FilterLabel: transferLabel,
-		},
+		ctx, &taprpc.SubscribeSendEventsRequest{},
 	)
 	require.NoError(t.t, err)
 	sendEvents := &EventSubscription[*taprpc.SendEvent]{
@@ -2970,14 +2971,86 @@ func testPsbtExternalCommit(t *harnessTest) {
 		Cancel:            streamCancel,
 	}
 
-	// Execute the transfer but skip anchor transaction broadcast. This
-	// simulates a packaging workflow where broadcasting is handled
-	// externally.
-	sendResp := PublishAndLogTransfer(
-		t.t, aliceTapd, btcPacket, activeAssets, passiveAssets,
-		commitResp, withSkipAnchorTxBroadcast(),
-		withLabel(transferLabel),
+	anchorBytes, err := fn.Serialize(btcPacket)
+	require.NoError(t.t, err)
+	request := &wrpc.PublishAndLogRequest{
+		AnchorPsbt:            anchorBytes,
+		ChangeOutputIndex:     commitResp.ChangeOutputIndex,
+		LndLockedUtxos:        commitResp.LndLockedUtxos,
+		SkipAnchorTxBroadcast: true,
+		Label:                 transferLabel,
+	}
+	for _, packet := range activeAssets {
+		encoded, err := tappsbt.Encode(packet)
+		require.NoError(t.t, err)
+		request.VirtualPsbts = append(request.VirtualPsbts, encoded)
+	}
+	for _, packet := range passiveAssets {
+		encoded, err := tappsbt.Encode(packet)
+		require.NoError(t.t, err)
+		request.PassiveAssetPsbts = append(
+			request.PassiveAssetPsbts, encoded,
+		)
+	}
+
+	// Overlapping submissions with different labels must record one
+	// transfer, and each of them must report that transfer.
+	const callers = 6
+	type result struct {
+		resp *taprpc.SendAssetResponse
+		err  error
+	}
+	start := make(chan struct{})
+	results := make(chan result, callers)
+	for idx := range callers {
+		attempt := proto.Clone(request).(*wrpc.PublishAndLogRequest)
+		attempt.Label = fmt.Sprintf("%s-%d", transferLabel, idx)
+		go func() {
+			<-start
+			resp, err := aliceTapd.PublishAndLogTransfer(
+				ctx, attempt,
+			)
+			results <- result{resp: resp, err: err}
+		}()
+	}
+	close(start)
+
+	anchorTxid := btcPacket.UnsignedTx.TxHash().String()
+	assertRecorded := func() *taprpc.AssetTransfer {
+		transfers, err := aliceTapd.ListTransfers(
+			ctx, &taprpc.ListTransfersRequest{
+				AnchorTxid: anchorTxid,
+			},
+		)
+		require.NoError(t.t, err)
+		require.Len(t.t, transfers.Transfers, 1)
+
+		return transfers.Transfers[0]
+	}
+	var responses []*taprpc.AssetTransfer
+	for range callers {
+		res := <-results
+		require.NoError(t.t, res.err)
+		responses = append(responses, res.resp.Transfer)
+	}
+	recorded := assertRecorded()
+	for _, transfer := range responses {
+		require.Equal(t.t, recorded.Label, transfer.Label)
+		require.Equal(t.t, recorded.TransferTimestamp,
+			transfer.TransferTimestamp)
+	}
+
+	// Replaying with SkipAnchorTxBroadcast=false must honor the recorded
+	// transfer's SkipAnchorTxBroadcast=true and must not broadcast.
+	replayWithBroadcast := proto.Clone(request).(*wrpc.PublishAndLogRequest)
+	replayWithBroadcast.SkipAnchorTxBroadcast = false
+	sendResp, err := aliceTapd.PublishAndLogTransfer(
+		ctx, replayWithBroadcast,
 	)
+	require.NoError(t.t, err)
+	require.Equal(t.t, recorded.Label, sendResp.Transfer.Label)
+	require.Equal(t.t, recorded.TransferTimestamp,
+		sendResp.Transfer.TransferTimestamp)
 
 	// Assert that the state machine passes through the broadcast state
 	// without publishing the transaction (broadcast is handled
@@ -3015,6 +3088,19 @@ func testPsbtExternalCommit(t *harnessTest) {
 		anchorTx.TxHash(),
 	})
 
+	// Restart before external broadcast. Recovery must replay the recorded
+	// transfer without broadcasting it.
+	require.NoError(t.t, aliceTapd.stop(false))
+	require.NoError(t.t, aliceTapd.start(false))
+	replayed, err := aliceTapd.PublishAndLogTransfer(ctx, request)
+	require.NoError(t.t, err)
+	require.Equal(t.t, sendResp.Transfer.AnchorTx,
+		replayed.Transfer.AnchorTx)
+	require.Equal(t.t, sendResp.Transfer.TransferTimestamp,
+		replayed.Transfer.TransferTimestamp)
+	assertRecorded()
+	miner.AssertTxnsNotInMempool([]chainhash.Hash{anchorTx.TxHash()})
+
 	// Add the anchor transaction to the mempool and mine.
 	miner.MineBlockWithTx(&anchorTx)
 
@@ -3035,6 +3121,17 @@ func testPsbtExternalCommit(t *harnessTest) {
 		t.t, bobTapd, targetAssetGenesis.AssetId, assetsToSend,
 	)
 
+	// Confirmation spent the original inputs. Replay must still return the
+	// recorded transfer and preserve both active and passive balances.
+	replayed, err = aliceTapd.PublishAndLogTransfer(ctx, request)
+	require.NoError(t.t, err)
+	require.NotZero(t.t, replayed.Transfer.AnchorTxBlockHeight)
+	require.Equal(t.t, sendResp.Transfer.AnchorTx,
+		replayed.Transfer.AnchorTx)
+	require.Equal(t.t, sendResp.Transfer.TransferTimestamp,
+		replayed.Transfer.TransferTimestamp)
+	assertRecorded()
+
 	// We make sure the change and the passive are shown properly in the
 	// sender's wallet.
 	AssertBalances(
@@ -3047,6 +3144,114 @@ func testPsbtExternalCommit(t *harnessTest) {
 		t.t, aliceTapd, passiveAsset.Amount,
 		WithAssetID(passiveAsset.AssetGenesis.AssetId), WithNumUtxos(1),
 		WithScriptKeyType(asset.ScriptKeyBip86),
+	)
+
+	// Now verify that replaying a transfer that has been abandoned and
+	// buried returns an error rather than reporting success.
+	bobAddr2, err := bobTapd.NewAddr(ctx, &taprpc.NewAddrRequest{
+		AssetId: targetAssetGenesis.AssetId,
+		Amt:     assetsToSend,
+	})
+	require.NoError(t.t, err)
+
+	recipients2 := map[string]uint64{
+		bobAddr2.Encoded: bobAddr2.Amount,
+	}
+	fundResp2, err := aliceTapd.FundVirtualPsbt(
+		ctx, &wrpc.FundVirtualPsbtRequest{
+			Template: &wrpc.FundVirtualPsbtRequest_Raw{
+				Raw: &wrpc.TxTemplate{
+					Recipients: recipients2,
+				},
+			},
+		},
+	)
+	require.NoError(t.t, err)
+
+	active2, err := tappsbt.Decode(fundResp2.FundedPsbt)
+	require.NoError(t.t, err)
+	activeAssets2 := []*tappsbt.VPacket{
+		signVirtualPacket(t.t, aliceTapd, active2),
+	}
+	passiveAssets2 := make(
+		[]*tappsbt.VPacket, len(fundResp2.PassiveAssetPsbts),
+	)
+	for idx := range fundResp2.PassiveAssetPsbts {
+		p, err := tappsbt.Decode(fundResp2.PassiveAssetPsbts[idx])
+		require.NoError(t.t, err)
+		passiveAssets2[idx] = signVirtualPacket(t.t, aliceTapd, p)
+	}
+
+	allPackets2 := append([]*tappsbt.VPacket{}, activeAssets2...)
+	allPackets2 = append(allPackets2, passiveAssets2...)
+	btcPktA, err := tapsend.PrepareAnchoringTemplate(allPackets2)
+	require.NoError(t.t, err)
+
+	var commitResp2 *wrpc.CommitVirtualPsbtsResponse
+	btcPktA, activeAssets2, passiveAssets2, commitResp2 =
+		CommitVirtualPsbts(
+			t.t, aliceTapd, btcPktA, activeAssets2, passiveAssets2,
+			-1,
+		)
+
+	// Build a competing anchor transaction (txB) that spends the exact same
+	// inputs as txA, differing only in a slightly lower BTC change output.
+	btcPktABytes, err := fn.Serialize(btcPktA)
+	require.NoError(t.t, err)
+	btcPktB, err := psbt.NewFromRawBytes(
+		bytes.NewReader(btcPktABytes), false,
+	)
+	require.NoError(t.t, err)
+	require.GreaterOrEqual(t.t, commitResp2.ChangeOutputIndex, int32(0))
+	btcPktB.UnsignedTx.TxOut[commitResp2.ChangeOutputIndex].Value -= 500
+
+	btcPktA = FinalizeFullySigned(t.t, signPacket(t.t, aliceLnd, btcPktA))
+	btcPktB = FinalizeFullySigned(t.t, signPacket(t.t, aliceLnd, btcPktB))
+	competingTx, err := psbt.Extract(btcPktB)
+	require.NoError(t.t, err)
+
+	// Log txA without broadcasting it, then mine and bury the competing txB
+	// so the re-org watcher abandons txA.
+	abandonedResp := PublishAndLogTransfer(
+		t.t, aliceTapd, btcPktA, activeAssets2, passiveAssets2,
+		commitResp2, withSkipAnchorTxBroadcast(),
+	)
+	var abandonedAnchor wire.MsgTx
+	require.NoError(t.t, abandonedAnchor.Deserialize(
+		bytes.NewReader(abandonedResp.Transfer.AnchorTx),
+	))
+	abandonedTxid := abandonedAnchor.TxHash()
+	require.NotEqual(t.t, abandonedTxid, competingTx.TxHash())
+
+	miner.MineBlockWithTx(competingTx)
+	miner.MineEmptyBlocks(6)
+
+	// Wait until the watcher has delivered the abandoned phase for txA,
+	// then assert that replaying PublishAndLogTransfer returns an error.
+	require.Eventually(t.t, func() bool {
+		resp, err := aliceTapd.ListAnchorings(
+			ctx, &taprpc.ListAnchoringsRequest{
+				Phase: "abandoned",
+			},
+		)
+		if err != nil {
+			return false
+		}
+		for _, a := range resp.Anchorings {
+			if a.DeliveredPhase == "abandoned" &&
+				bytes.Equal(a.MatchKey, abandonedTxid[:]) {
+
+				return true
+			}
+		}
+
+		return false
+	}, defaultWaitTimeout, 200*time.Millisecond)
+
+	PublishAndLogTransfer(
+		t.t, aliceTapd, btcPktA, activeAssets2, passiveAssets2,
+		commitResp2, withSkipAnchorTxBroadcast(),
+		withExpectedErr(tapfreighter.ErrTransferAbandoned.Error()),
 	)
 }
 
@@ -3222,6 +3427,132 @@ func testPsbtSignAnchorInputs(t *harnessTest) {
 		t.t, aliceTapd, targetAsset.Amount-assetsToSend,
 		WithAssetID(assetID), WithNumUtxos(1),
 		WithScriptKeyType(asset.ScriptKeyBip86),
+	)
+
+	// Replaying the original SignAnchorInputs=true request after
+	// confirmation must return the recorded confirmed transfer without
+	// attempting to re-validate or re-sign spent inputs.
+	replayedResp := PublishAndLogTransfer(
+		t.t, aliceTapd, btcPacket, activeAssets, passiveAssets,
+		commitResp, withSignAnchorInputs(),
+	)
+	require.NotZero(t.t, replayedResp.Transfer.AnchorTxBlockHeight)
+	require.Equal(t.t, sendResp.Transfer.AnchorTx,
+		replayedResp.Transfer.AnchorTx)
+	require.Equal(t.t, sendResp.Transfer.TransferTimestamp,
+		replayedResp.Transfer.TransferTimestamp)
+
+	// Now verify pre-broadcast double spend handling: prepare a second
+	// transfer funded by Bob's BTC UTXO, spend Bob's BTC UTXO on chain
+	// before publishing, and assert that PublishAndLogTransfer abandons the
+	// transfer, rejects a replay, and releases Alice's asset input lease.
+	bobAddr2, err := bobTapd.NewAddr(ctx, &taprpc.NewAddrRequest{
+		AssetId: assetID,
+		Amt:     assetsToSend,
+	})
+	require.NoError(t.t, err)
+
+	recipients2 := map[string]uint64{
+		bobAddr2.Encoded: bobAddr2.Amount,
+	}
+	fundResp2, err := aliceTapd.FundVirtualPsbt(
+		ctx, &wrpc.FundVirtualPsbtRequest{
+			Template: &wrpc.FundVirtualPsbtRequest_Raw{
+				Raw: &wrpc.TxTemplate{
+					Recipients: recipients2,
+				},
+			},
+		},
+	)
+	require.NoError(t.t, err)
+
+	active2, err := tappsbt.Decode(fundResp2.FundedPsbt)
+	require.NoError(t.t, err)
+	activeAssets2 := []*tappsbt.VPacket{
+		signVirtualPacket(t.t, aliceTapd, active2),
+	}
+	btcPkt2, err := tapsend.PrepareAnchoringTemplate(activeAssets2)
+	require.NoError(t.t, err)
+	numAnchorInputs2 := len(btcPkt2.UnsignedTx.TxIn)
+
+	btcPkt2Bytes, err := fn.Serialize(btcPkt2)
+	require.NoError(t.t, err)
+	bobFundResp2 := bobLnd.RPC.FundPsbt(&walletrpc.FundPsbtRequest{
+		Template: &walletrpc.FundPsbtRequest_CoinSelect{
+			CoinSelect: &walletrpc.PsbtCoinSelect{
+				Psbt: btcPkt2Bytes,
+				ChangeOutput: &walletrpc.PsbtCoinSelect_Add{
+					Add: true,
+				},
+			},
+		},
+		Fees: &walletrpc.FundPsbtRequest_SatPerVbyte{
+			SatPerVbyte: uint64(feeRateSatPerKVByte / 1000),
+		},
+		MinConfs: 1,
+	})
+	btcPkt2, err = psbt.NewFromRawBytes(
+		bytes.NewReader(bobFundResp2.FundedPsbt), false,
+	)
+	require.NoError(t.t, err)
+
+	var commitResp2 *wrpc.CommitVirtualPsbtsResponse
+	btcPkt2, activeAssets2, _, commitResp2 = CommitVirtualPsbts(
+		t.t, aliceTapd, btcPkt2, activeAssets2, nil,
+		bobFundResp2.ChangeOutputIndex, withSkipFunding(),
+	)
+	btcPkt2 = signPacket(t.t, bobLnd, btcPkt2)
+	for idx := numAnchorInputs2; idx < len(btcPkt2.Inputs); idx++ {
+		require.NoError(t.t, psbt.Finalize(btcPkt2, idx))
+	}
+
+	// Release Bob's UTXO lock and sweep all of Bob's confirmed coins so the
+	// BTC fee input in btcPkt2 is already spent on-chain before publish.
+	for _, lock := range bobFundResp2.LockedUtxos {
+		_, err := bobLnd.RPC.WalletKit.ReleaseOutput(
+			ctx, &walletrpc.ReleaseOutputRequest{
+				Id:       lock.Id,
+				Outpoint: lock.Outpoint,
+			},
+		)
+		require.NoError(t.t, err)
+	}
+	bobSweepAddr := bobLnd.RPC.NewAddress(&lnrpc.NewAddressRequest{
+		Type: lnrpc.AddressType_TAPROOT_PUBKEY,
+	})
+	bobLnd.RPC.SendCoins(&lnrpc.SendCoinsRequest{
+		Addr:    bobSweepAddr.Address,
+		SendAll: true,
+	})
+	t.lndHarness.Miner().MineBlocksAndAssertNumTxes(1, 1)
+
+	// First submission fails during broadcast with ErrDoubleSpend and marks
+	// the transfer abandoned.
+	PublishAndLogTransfer(
+		t.t, aliceTapd, btcPkt2, activeAssets2, nil, commitResp2,
+		withSignAnchorInputs(),
+		withExpectedErr(tapfreighter.ErrTransferAbandoned.Error()),
+	)
+
+	// Replaying the abandoned transfer must fail immediately with
+	// ErrTransferAbandoned.
+	PublishAndLogTransfer(
+		t.t, aliceTapd, btcPkt2, activeAssets2, nil, commitResp2,
+		withSignAnchorInputs(),
+		withExpectedErr(tapfreighter.ErrTransferAbandoned.Error()),
+	)
+
+	// Alice's asset input lease must have been released so a fresh send
+	// succeeds immediately.
+	sendResp2, err := aliceTapd.SendAsset(ctx, &taprpc.SendAssetRequest{
+		TapAddrs: []string{bobAddr2.Encoded},
+	})
+	require.NoError(t.t, err)
+	AssertAssetOutboundTransferWithOutputs(
+		t.t, t.lndHarness.Miner(), aliceTapd, sendResp2.Transfer,
+		[][]byte{assetID},
+		[]uint64{targetAsset.Amount - 2*assetsToSend, assetsToSend},
+		2, 3, 2, true,
 	)
 }
 

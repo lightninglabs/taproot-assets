@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/taproot-assets/address"
 	"github.com/lightninglabs/taproot-assets/asset"
@@ -613,6 +614,11 @@ type sendPackage struct {
 	// OutboundPkg is the on-disk level information that tracks the pending
 	// transfer.
 	OutboundPkg *OutboundParcel
+
+	// trackedTxHash records the anchor txid registered in
+	// ChainPorter.activeParcels for this driver goroutine so it is always
+	// untracked when advanceState exits.
+	trackedTxHash fn.Option[chainhash.Hash]
 
 	// FinalProofs is the set of final full proof chain files that are going
 	// to be stored on disk, one for each output in the outbound parcel,

@@ -10,11 +10,15 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/lndclient"
 	"github.com/lightninglabs/taproot-assets/asset"
+	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/internal/test"
 	"github.com/lightninglabs/taproot-assets/proof"
 	"github.com/lightningnetwork/lnd/chainntnfs"
 	"github.com/lightningnetwork/lnd/lnrpc/chainrpc"
+	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // fakeChainNotifier is a minimal fake of the lndclient chain notifier
@@ -231,4 +235,37 @@ func TestFindTxHeightInProofFileUnsetHeight(t *testing.T) {
 			require.ErrorIs(t, err, errTxNotFound)
 		})
 	}
+}
+
+// fakeWalletKitClient implements only PublishTransaction for testing error
+// mapping across the gRPC boundary.
+type fakeWalletKitClient struct {
+	lndclient.WalletKitClient
+	publishErr error
+}
+
+func (f *fakeWalletKitClient) PublishTransaction(_ context.Context,
+	_ *wire.MsgTx, _ string) error {
+
+	return f.publishErr
+}
+
+// TestPublishTransactionMapsDoubleSpend verifies that a gRPC status error
+// carrying lnwallet.ErrDoubleSpend's message is wrapped with
+// lnwallet.ErrDoubleSpend so callers can match it via errors.Is.
+func TestPublishTransactionMapsDoubleSpend(t *testing.T) {
+	t.Parallel()
+
+	grpcErr := status.Error(codes.Unknown, lnwallet.ErrDoubleSpend.Error())
+	bridge := NewLndRpcChainBridge(
+		&lndclient.LndServices{
+			WalletKit: &fakeWalletKitClient{publishErr: grpcErr},
+		}, nil, nil,
+	)
+	bridge.retryConfig = fn.RetryConfig{MaxRetries: 0}
+
+	err := bridge.PublishTransaction(
+		t.Context(), wire.NewMsgTx(2), "test-label",
+	)
+	require.ErrorIs(t, err, lnwallet.ErrDoubleSpend)
 }

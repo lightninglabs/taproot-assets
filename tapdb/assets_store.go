@@ -379,6 +379,35 @@ type ActiveAssetsStore interface {
 	// have been marked as superseded.
 	QuerySupersededTransferIDs(ctx context.Context) ([]int64, error)
 
+	// FetchTransferStateByID fetches the broadcast and lifecycle flags for
+	// a single transfer row.
+	FetchTransferStateByID(ctx context.Context,
+		transferID int64) (sqlc.FetchTransferStateByIDRow, error)
+
+	// FetchTransferStateByAnchorTxid fetches a transfer's broadcast and
+	// confirmation state by anchor txid.
+	FetchTransferStateByAnchorTxid(ctx context.Context,
+		anchorTxid []byte) (sqlc.FetchTransferStateByAnchorTxidRow,
+		error)
+
+	// SetTransferBroadcastAt records the first time a transfer's anchor
+	// transaction was broadcast.
+	SetTransferBroadcastAt(ctx context.Context,
+		arg sqlc.SetTransferBroadcastAtParams) error
+
+	// QueryUnbroadcastPendingTransferTxids returns anchor txids of
+	// pending, self-published transfers without a broadcast timestamp.
+	QueryUnbroadcastPendingTransferTxids(ctx context.Context) ([][]byte,
+		error)
+
+	// CountLiveTransfersSpendingPoint counts unconfirmed, unsuperseded
+	// transfers other than the given transfer spending an anchor point.
+	CountLiveTransfersSpendingPoint(ctx context.Context,
+		arg sqlc.CountLiveTransfersSpendingPointParams) (int64, error)
+
+	// MarkTransferSuperseded marks a transfer as superseded and abandoned.
+	MarkTransferSuperseded(ctx context.Context, transferID int64) error
+
 	// InsertAssetTransfer inserts a new asset transfer into the DB.
 	InsertAssetTransfer(ctx context.Context,
 		arg NewAssetTransfer) (int64, error)
@@ -3799,6 +3828,169 @@ func (a *AssetStore) PendingParcels(
 	return a.QueryParcels(ctx, nil, true)
 }
 
+// UnbroadcastParcels returns pending, self-published parcels whose anchor
+// transaction has not yet been durably broadcast and has neither confirmed nor
+// been superseded or abandoned.
+func (a *AssetStore) UnbroadcastParcels(
+	ctx context.Context) ([]*tapfreighter.OutboundParcel, error) {
+
+	var (
+		rawTxids [][]byte
+		readOpts = NewAssetStoreReadTx()
+	)
+	dbErr := a.db.ExecTx(ctx, &readOpts, func(q ActiveAssetsStore) error {
+		var err error
+		rawTxids, err = q.QueryUnbroadcastPendingTransferTxids(ctx)
+		return err
+	})
+	if dbErr != nil {
+		return nil, dbErr
+	}
+	if len(rawTxids) == 0 {
+		return nil, nil
+	}
+
+	parcels := make([]*tapfreighter.OutboundParcel, 0, len(rawTxids))
+	for _, rawTxid := range rawTxids {
+		txid, err := chainhash.NewHash(rawTxid)
+		if err != nil {
+			return nil, fmt.Errorf("unable to parse unbroadcast "+
+				"anchor txid: %w", err)
+		}
+
+		matched, err := a.QueryParcels(ctx, txid, true)
+		if err != nil {
+			return nil, fmt.Errorf("unable to load unbroadcast "+
+				"parcel %v: %w", txid, err)
+		}
+		parcels = append(parcels, matched...)
+	}
+
+	return parcels, nil
+}
+
+// FetchTransferState returns the durable broadcast and lifecycle state of the
+// transfer with the given anchor txid, or tapfreighter.ErrTransferNotFound.
+func (a *AssetStore) FetchTransferState(ctx context.Context,
+	anchorTxid chainhash.Hash) (tapfreighter.TransferBroadcastState,
+	error) {
+
+	var (
+		state    tapfreighter.TransferBroadcastState
+		readOpts = NewAssetStoreReadTx()
+	)
+	dbErr := a.db.ExecTx(ctx, &readOpts, func(q ActiveAssetsStore) error {
+		row, err := q.FetchTransferStateByAnchorTxid(ctx, anchorTxid[:])
+		if errors.Is(err, sql.ErrNoRows) {
+			return tapfreighter.ErrTransferNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		if row.BroadcastAt.Valid {
+			state.BroadcastAt = fn.Some(
+				time.Unix(row.BroadcastAt.Int64, 0).UTC(),
+			)
+		}
+		state.SkipAnchorTxBroadcast = row.SkipAnchorTxBroadcast
+		state.Confirmed = len(row.BlockHash) > 0
+		state.Superseded = row.Superseded
+		state.Abandoned = row.Abandoned
+
+		return nil
+	})
+	if dbErr != nil {
+		return tapfreighter.TransferBroadcastState{}, dbErr
+	}
+
+	return state, nil
+}
+
+// MarkTransferBroadcast records the first time a transfer's anchor transaction
+// was successfully published to the network.
+func (a *AssetStore) MarkTransferBroadcast(ctx context.Context,
+	anchorTxid chainhash.Hash, broadcastAt time.Time) error {
+
+	var writeOpts AssetStoreTxOptions
+	return a.db.ExecTx(ctx, &writeOpts, func(q ActiveAssetsStore) error {
+		return q.SetTransferBroadcastAt(
+			ctx, sqlc.SetTransferBroadcastAtParams{
+				AnchorTxid: anchorTxid[:],
+				BroadcastAt: sql.NullInt64{
+					Int64: broadcastAt.UTC().Unix(),
+					Valid: true,
+				},
+			},
+		)
+	})
+}
+
+// AbandonUnbroadcastTransfer marks an unbroadcast, unconfirmed transfer
+// permanently abandoned and releases asset input leases not claimed by another
+// live transfer. It is a no-op if the transfer does not exist or was already
+// broadcast, confirmed, superseded, or abandoned.
+func (a *AssetStore) AbandonUnbroadcastTransfer(ctx context.Context,
+	anchorTxid chainhash.Hash) error {
+
+	var writeOpts AssetStoreTxOptions
+	return a.db.ExecTx(ctx, &writeOpts, func(q ActiveAssetsStore) error {
+		row, err := q.FetchTransferStateByAnchorTxid(ctx, anchorTxid[:])
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("unable to fetch transfer state: %w",
+				err)
+		}
+
+		// Never abandon a transfer that was already broadcast,
+		// confirmed, superseded, or abandoned.
+		if row.BroadcastAt.Valid || len(row.BlockHash) > 0 ||
+			row.Superseded || row.Abandoned {
+
+			return nil
+		}
+
+		inputs, err := q.FetchTransferInputs(ctx, row.ID)
+		if err != nil {
+			return fmt.Errorf("unable to fetch transfer inputs: %w",
+				err)
+		}
+
+		for idx := range inputs {
+			inAnchor := inputs[idx].AnchorPoint
+			numLive, err := q.CountLiveTransfersSpendingPoint(
+				ctx, sqlc.CountLiveTransfersSpendingPointParams{
+					AnchorPoint:         inAnchor,
+					AbandonedTransferID: row.ID,
+				},
+			)
+			if err != nil {
+				return fmt.Errorf("unable to count live "+
+					"claimants of input: %w", err)
+			}
+			if numLive > 0 {
+				continue
+			}
+
+			err = q.DeleteUTXOLease(ctx, inputs[idx].AnchorPoint)
+			if err != nil {
+				return fmt.Errorf("unable to release input "+
+					"lease: %w", err)
+			}
+		}
+
+		err = q.MarkTransferSuperseded(ctx, row.ID)
+		if err != nil {
+			return fmt.Errorf("unable to mark transfer abandoned: "+
+				"%w", err)
+		}
+
+		return nil
+	})
+}
+
 // QueryParcels returns the set of confirmed or unconfirmed parcels.
 func (a *AssetStore) QueryParcels(ctx context.Context,
 	anchorTxHash *chainhash.Hash, pendingOnly bool) (
@@ -3958,6 +4150,21 @@ func (a *AssetStore) queryParcelsWithFilters(ctx context.Context,
 				)
 			}
 
+			stateRow, err := q.FetchTransferStateByID(ctx, dbT.ID)
+			if err != nil {
+				return fmt.Errorf("unable to fetch transfer "+
+					"state: %w", err)
+			}
+
+			var broadcastAt fn.Option[time.Time]
+			if stateRow.BroadcastAt.Valid {
+				broadcastAt = fn.Some(
+					time.Unix(
+						stateRow.BroadcastAt.Int64, 0,
+					).UTC(),
+				)
+			}
+
 			// nolint:lll
 			parcel := &tapfreighter.OutboundParcel{
 				AnchorTx:              anchorTx,
@@ -3969,6 +4176,9 @@ func (a *AssetStore) queryParcelsWithFilters(ctx context.Context,
 				Outputs:               outputs,
 				Label:                 dbT.Label.String,
 				SkipAnchorTxBroadcast: dbT.SkipAnchorTxBroadcast,
+				BroadcastAt:           broadcastAt,
+				Superseded:            stateRow.Superseded,
+				Abandoned:             stateRow.Abandoned,
 			}
 
 			// Set the block height if the anchor is marked as
