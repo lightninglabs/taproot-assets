@@ -72,10 +72,11 @@ func runSpenderLeafUpgrade(ctx context.Context,
 	))
 
 	// Charlie and Dave start on the old release.
+	oldLndArgs := oldReleaseLndArgs(lndArgs)
 	charlie := net.NewNodeWithBinary(
-		"Charlie", oldBinary, lndArgs, tapdArgs,
+		"Charlie", oldBinary, oldLndArgs, tapdArgs,
 	)
-	dave := net.NewNodeWithBinary("Dave", oldBinary, lndArgs, tapdArgs)
+	dave := net.NewNodeWithBinary("Dave", oldBinary, oldLndArgs, tapdArgs)
 
 	nodes := []*itest.IntegratedNode{charlie, dave}
 	connectAllNodes(t.t, net, nodes)
