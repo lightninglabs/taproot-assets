@@ -346,3 +346,110 @@ func TestRpcPriceOracleQueryPurchasePrice(t *testing.T) {
 		runQueryPurchasePriceTest(t, tc)
 	}
 }
+
+// fixedRateOracleServer is a mock price oracle server that replies to every
+// query with the same subject asset rate, which may be nil.
+type fixedRateOracleServer struct {
+	priceoraclerpc.UnimplementedPriceOracleServer
+
+	rate *priceoraclerpc.FixedPoint
+}
+
+// QueryAssetRates replies with the server's fixed subject asset rate.
+func (p *fixedRateOracleServer) QueryAssetRates(_ context.Context,
+	_ *priceoraclerpc.QueryAssetRatesRequest) (
+	*priceoraclerpc.QueryAssetRatesResponse, error) {
+
+	expiry := time.Now().Add(5 * time.Minute).Unix()
+
+	return &priceoraclerpc.QueryAssetRatesResponse{
+		Result: &priceoraclerpc.QueryAssetRatesResponse_Ok{
+			Ok: &priceoraclerpc.QueryAssetRatesOkResponse{
+				AssetRates: &priceoraclerpc.AssetRates{
+					SubjectAssetRate: p.rate,
+					ExpiryTimestamp:  uint64(expiry),
+				},
+			},
+		},
+	}, nil
+}
+
+// TestRpcPriceOracleInvalidRate asserts that both the sell and buy price
+// queries reject an oracle reply whose subject asset rate is missing or not
+// positive.
+func TestRpcPriceOracleInvalidRate(t *testing.T) {
+	var assetID asset.ID
+	copy(assetID[:], test.RandBytes(32))
+
+	specifier, err := asset.NewSpecifier(&assetID, nil, nil, false)
+	require.NoError(t, err)
+
+	testCases := []struct {
+		name        string
+		rate        *priceoraclerpc.FixedPoint
+		expectedErr string
+	}{{
+		name:        "missing rate",
+		expectedErr: "fixed point is nil",
+	}, {
+		name: "zero rate",
+		rate: &priceoraclerpc.FixedPoint{
+			Coefficient: "0",
+			Scale:       3,
+		},
+		expectedErr: "asset rate must be positive",
+	}, {
+		name: "negative rate",
+		rate: &priceoraclerpc.FixedPoint{
+			Coefficient: "-42000",
+			Scale:       3,
+		},
+		expectedErr: "asset rate must be positive",
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			grpcServer := grpc.NewServer(
+				grpc.Creds(insecure.NewCredentials()),
+			)
+			server := &fixedRateOracleServer{rate: tc.rate}
+			priceoraclerpc.RegisterPriceOracleServer(
+				grpcServer, server,
+			)
+			addr, cleanup, err := grpcmock.StartMockGRPCServer(
+				t, grpcServer, false,
+			)
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+
+			serviceAddr := fmt.Sprintf("rfqrpc://%s", addr)
+			client, err := NewRpcPriceOracle(
+				serviceAddr, insecureTLS(t),
+				fn.None[grpc.DialOption](),
+				fn.None[route.Vertex](),
+			)
+			require.NoError(t, err)
+
+			ctx := context.Background()
+			maxAmt := fn.Some[uint64](42)
+
+			_, err = client.QuerySellPrice(
+				ctx, specifier, maxAmt,
+				fn.None[lnwire.MilliSatoshi](),
+				fn.None[lnwire.MilliSatoshi](),
+				fn.None[rfqmsg.AssetRate](),
+				fn.None[route.Vertex](), "", IntentRecvPayment,
+			)
+			require.ErrorContains(t, err, tc.expectedErr)
+
+			_, err = client.QueryBuyPrice(
+				ctx, specifier, maxAmt,
+				fn.None[lnwire.MilliSatoshi](),
+				fn.None[lnwire.MilliSatoshi](),
+				fn.None[rfqmsg.AssetRate](),
+				fn.None[route.Vertex](), "", IntentPayInvoice,
+			)
+			require.ErrorContains(t, err, tc.expectedErr)
+		})
+	}
+}

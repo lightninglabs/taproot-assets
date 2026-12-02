@@ -10,6 +10,7 @@ import (
 
 	"github.com/lightninglabs/taproot-assets/asset"
 	"github.com/lightninglabs/taproot-assets/fn"
+	"github.com/lightninglabs/taproot-assets/rfqmath"
 	"github.com/lightninglabs/taproot-assets/rfqmsg"
 	"github.com/lightninglabs/taproot-assets/rpcutils"
 	oraclerpc "github.com/lightninglabs/taproot-assets/taprpc/priceoraclerpc"
@@ -370,8 +371,9 @@ func (r *RpcPriceOracle) QuerySellPrice(ctx context.Context,
 			return nil, err
 		}
 
-		if rate.Coefficient.IsZero() {
-			return nil, fmt.Errorf("asset rate unspecified")
+		zero := rfqmath.NewBigIntFromUint64(0)
+		if !rate.Coefficient.Gt(zero) {
+			return nil, fmt.Errorf("asset rate must be positive")
 		}
 
 		// Unmarshal the expiry timestamp.
@@ -519,8 +521,9 @@ func (r *RpcPriceOracle) QueryBuyPrice(ctx context.Context,
 			return nil, err
 		}
 
-		if rate.Coefficient.IsZero() {
-			return nil, fmt.Errorf("asset rate unspecified")
+		zero := rfqmath.NewBigIntFromUint64(0)
+		if !rate.Coefficient.Gt(zero) {
+			return nil, fmt.Errorf("asset rate must be positive")
 		}
 
 		// Unmarshal the expiry timestamp.
