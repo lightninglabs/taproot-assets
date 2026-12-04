@@ -2448,6 +2448,20 @@ func (a *AssetStore) ImportProofs(ctx context.Context, _ proof.VerifierCtx,
 	return nil
 }
 
+// ImportVerifiedProofs stores verified proofs.
+//
+// NOTE: This implements the proof.Archiver interface.
+func (a *AssetStore) ImportVerifiedProofs(ctx context.Context,
+	replace bool, proofs ...proof.VerifiedAnnotatedProof) error {
+
+	ann := make([]*proof.AnnotatedProof, len(proofs))
+	for idx := range proofs {
+		ann[idx] = proofs[idx].AnnotatedProof()
+	}
+
+	return a.ImportProofs(ctx, proof.VerifierCtx{}, replace, ann...)
+}
+
 // RegisterSubscriber adds a new subscriber for receiving events. The
 // deliverExisting boolean indicates whether already existing items should be
 // sent to the NewItemCreated channel when the subscription is started. An

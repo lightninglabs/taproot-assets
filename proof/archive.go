@@ -197,6 +197,14 @@ type Archiver interface {
 	// proof.
 	ImportProofs(ctx context.Context, vCtx VerifierCtx,
 		replace bool, proofs ...*AnnotatedProof) error
+
+	// ImportVerifiedProofs stores verified proofs. The previous outpoint
+	// of the first state transition will be used as the Genesis point.
+	// The final resting place of the asset will be used as the script
+	// key itself. If replace is specified, we expect a proof to already
+	// be present, and we just update (replace) it with the new proof.
+	ImportVerifiedProofs(ctx context.Context, replace bool,
+		proofs ...VerifiedAnnotatedProof) error
 }
 
 // NotifyArchiver is an Archiver that also allows callers to subscribe to
@@ -1088,6 +1096,28 @@ func (m *MultiArchiver) ImportProofs(ctx context.Context, vCtx VerifierCtx,
 	// Deliver each new proof to the new item queue of the subscribers.
 	blobs := fn.Map(proofs, func(p *AnnotatedProof) Blob {
 		return p.Blob
+	})
+	m.eventDistributor.NotifySubscribers(blobs...)
+
+	return nil
+}
+
+// ImportVerifiedProofs stores verified proofs across all backend archives.
+//
+// NOTE: This implements the Archiver interface.
+func (m *MultiArchiver) ImportVerifiedProofs(ctx context.Context,
+	replace bool, proofs ...VerifiedAnnotatedProof) error {
+
+	for _, archive := range m.backends {
+		err := archive.ImportVerifiedProofs(ctx, replace, proofs...)
+		if err != nil {
+			return err
+		}
+	}
+
+	// Deliver each new proof to the new item queue of the subscribers.
+	blobs := fn.Map(proofs, func(p VerifiedAnnotatedProof) Blob {
+		return p.AnnotatedProof().Blob
 	})
 	m.eventDistributor.NotifySubscribers(blobs...)
 
