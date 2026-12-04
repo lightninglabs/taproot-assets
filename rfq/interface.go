@@ -106,14 +106,12 @@ type ForwardInput struct {
 // QueryForwardsParams contains the parameters for querying forwarding event
 // records.
 type QueryForwardsParams struct {
-	// MinTimestamp filters forwarding events to those settled at or after
-	// this time.
-	// None means no lower bound.
+	// MinTimestamp filters forwarding events to those opened at or after
+	// this time. None means no lower bound.
 	MinTimestamp fn.Option[time.Time]
 
-	// MaxTimestamp filters forwarding events to those settled at or before
-	// this
-	// time. None means no upper bound.
+	// MaxTimestamp filters forwarding events to those opened at or before
+	// this time. None means no upper bound.
 	MaxTimestamp fn.Option[time.Time]
 
 	// Peer filters forwarding events to those with this counterparty.

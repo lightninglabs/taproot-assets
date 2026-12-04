@@ -201,7 +201,7 @@
         "parameters": [
           {
             "name": "min_timestamp",
-            "description": "min_timestamp is the minimum Unix timestamp in seconds. Only forwarding\nevents that settled at or after this time are returned. If not set, there\nis no lower bound.",
+            "description": "min_timestamp is the minimum Unix timestamp in seconds. Only forwarding\nevents that opened at or after this time are returned. If not set, there\nis no lower bound.",
             "in": "query",
             "required": false,
             "type": "string",
@@ -209,7 +209,7 @@
           },
           {
             "name": "max_timestamp",
-            "description": "max_timestamp is the maximum Unix timestamp in seconds. Only forwarding\nevents that settled at or before this time are returned. If not set,\nthere is no upper bound.",
+            "description": "max_timestamp is the maximum Unix timestamp in seconds. Only forwarding\nevents that opened at or before this time are returned. If not set,\nthere is no upper bound.",
             "in": "query",
             "required": false,
             "type": "string",

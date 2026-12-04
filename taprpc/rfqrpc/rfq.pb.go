@@ -1964,11 +1964,11 @@ func (*RfqEvent_AcceptHtlc) isRfqEvent_Event() {}
 type ForwardingHistoryRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// min_timestamp is the minimum Unix timestamp in seconds. Only forwarding
-	// events that settled at or after this time are returned. If not set, there
+	// events that opened at or after this time are returned. If not set, there
 	// is no lower bound.
 	MinTimestamp uint64 `protobuf:"varint,1,opt,name=min_timestamp,json=minTimestamp,proto3" json:"min_timestamp,omitempty"`
 	// max_timestamp is the maximum Unix timestamp in seconds. Only forwarding
-	// events that settled at or before this time are returned. If not set,
+	// events that opened at or before this time are returned. If not set,
 	// there is no upper bound.
 	MaxTimestamp uint64 `protobuf:"varint,2,opt,name=max_timestamp,json=maxTimestamp,proto3" json:"max_timestamp,omitempty"`
 	// peer is the optional counterparty peer's public key. If set,

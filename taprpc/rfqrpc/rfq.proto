@@ -535,12 +535,12 @@ enum RfqPolicyType {
 
 message ForwardingHistoryRequest {
     // min_timestamp is the minimum Unix timestamp in seconds. Only forwarding
-    // events that settled at or after this time are returned. If not set, there
+    // events that opened at or after this time are returned. If not set, there
     // is no lower bound.
     uint64 min_timestamp = 1;
 
     // max_timestamp is the maximum Unix timestamp in seconds. Only forwarding
-    // events that settled at or before this time are returned. If not set,
+    // events that opened at or before this time are returned. If not set,
     // there is no upper bound.
     uint64 max_timestamp = 2;
 
