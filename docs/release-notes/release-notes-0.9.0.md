@@ -21,6 +21,16 @@
 
 # Bug Fixes
 
+- [Browser mailbox clients can now complete WebSocket
+  authentication](https://github.com/lightninglabs/taproot-assets/pull/2404).
+  Standalone tapd keeps the receive request open so clients can answer the
+  server's challenge on the same connection. Embedding servers such as LiT
+  must add `taprpc.TapClientStreamingURIs` to their WebSocket proxy's
+  client-streaming routes. Browser clients require public mailbox access:
+  lnd's proxy does not echo the WebSocket subprotocol needed to send a
+  macaroon. Connect with `?method=POST`, encode byte fields as hex, and send
+  one JSON message per WebSocket frame.
+
 - [Delta sync now bounds how much raw proof data a single run holds in
   memory](https://github.com/lightninglabs/taproot-assets/pull/2412). A
   federation server that keeps serving full pages of valid leaves could
