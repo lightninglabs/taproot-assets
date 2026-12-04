@@ -456,13 +456,6 @@ func (m *MockProofArchive) StoreProof(p *AnnotatedProof) error {
 	return m.storeProofs(p)
 }
 
-// ImportProofs will store the given proofs, without performing any validation.
-func (m *MockProofArchive) ImportProofs(_ context.Context, _ VerifierCtx,
-	_ bool, proofs ...*AnnotatedProof) error {
-
-	return m.storeProofs(proofs...)
-}
-
 // ImportVerifiedProofs will store the given proofs, without performing any
 // validation.
 //

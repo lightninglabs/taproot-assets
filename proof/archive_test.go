@@ -119,10 +119,7 @@ func TestFileArchiver(t *testing.T) {
 	fileArchive, err := NewFileArchiver(tempDir)
 	require.NoError(t, err)
 
-	// We'll use a fake verifier that just returns that the proof is valid.
-	archive := NewMultiArchiver(
-		NewMockVerifier(t), testTimeout, fileArchive,
-	)
+	archive := NewMultiArchiver(testTimeout, fileArchive)
 
 	ctx := context.Background()
 
