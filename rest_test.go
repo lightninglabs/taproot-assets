@@ -1,0 +1,428 @@
+package taprootassets
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	proxy "github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
+	"github.com/lightninglabs/taproot-assets/authmailbox"
+	"github.com/lightninglabs/taproot-assets/internal/test"
+	"github.com/lightninglabs/taproot-assets/internal/test/lndmock"
+	"github.com/lightninglabs/taproot-assets/proof"
+	"github.com/lightninglabs/taproot-assets/taprpc"
+	mboxrpc "github.com/lightninglabs/taproot-assets/taprpc/authmailboxrpc"
+	"github.com/lightningnetwork/lnd/lnrpc"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
+)
+
+const restTestTimeout = 5 * time.Second
+
+// newMailboxRESTServer runs the real mailbox server behind its gRPC gateway and
+// the same WebSocket handler used by tapd. The signer and store are mocked.
+func newMailboxRESTServer(t *testing.T,
+	authTimeout time.Duration) (*httptest.Server,
+	*authmailbox.MockMsgStore, []byte) {
+
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	signer := lndmock.NewMockSigner()
+	signer.Signature = test.RandBytes(64)
+	store := authmailbox.NewMockStore()
+	mailbox := authmailbox.NewServer()
+	require.NoError(t, mailbox.Start(&authmailbox.ServerConfig{
+		AuthTimeout: authTimeout,
+		Signer:      signer,
+		MsgStore:    store,
+	}))
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := grpc.NewServer()
+	require.NoError(t, mailbox.RegisterWithGrpcServer(server))
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- server.Serve(lis)
+	}()
+	t.Cleanup(func() {
+		server.Stop()
+		require.NoError(t, <-serveErr)
+		require.NoError(t, mailbox.Stop())
+	})
+
+	mux := proxy.NewServeMux(proxy.WithMarshalerOption(
+		proxy.MIMEWildcard, &proxy.JSONPb{
+			MarshalOptions:   *taprpc.RESTJsonMarshalOpts,
+			UnmarshalOptions: *taprpc.RESTJsonUnmarshalOpts,
+		},
+	))
+	opts := []grpc.DialOption{
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	}
+	err = mailbox.RegisterWithRestProxy(ctx, mux, opts, lis.Addr().String())
+	require.NoError(t, err)
+
+	rest := httptest.NewServer(newRESTHandler(mux, 0, 0))
+	t.Cleanup(rest.Close)
+
+	return rest, store, signer.Signature
+}
+
+func dialRESTWebSocket(t *testing.T, server *httptest.Server,
+	path string) *websocket.Conn {
+
+	t.Helper()
+
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + path
+	conn, response, err := websocket.DefaultDialer.Dial(url, nil)
+	if response != nil {
+		t.Cleanup(func() {
+			require.NoError(t, response.Body.Close())
+		})
+	}
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSwitchingProtocols, response.StatusCode)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
+	deadline := time.Now().Add(restTestTimeout)
+	require.NoError(t, conn.SetReadDeadline(deadline))
+	require.NoError(t, conn.SetWriteDeadline(deadline))
+
+	return conn
+}
+
+func writeMailboxRequest(t *testing.T, conn *websocket.Conn,
+	request *mboxrpc.ReceiveMessagesRequest) {
+
+	t.Helper()
+
+	payload, err := taprpc.RESTJsonMarshalOpts.Marshal(request)
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, payload))
+}
+
+func readMailboxResponse(t *testing.T,
+	conn *websocket.Conn) *mboxrpc.ReceiveMessagesResponse {
+
+	t.Helper()
+
+	_, payload, err := conn.ReadMessage()
+	require.NoError(t, err)
+	var envelope struct {
+		Result json.RawMessage `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &envelope))
+	require.NotEmpty(t, envelope.Result, string(payload))
+	response := &mboxrpc.ReceiveMessagesResponse{}
+	require.NoError(t, taprpc.RESTJsonUnmarshalOpts.Unmarshal(
+		envelope.Result, response,
+	))
+
+	return response
+}
+
+// TestRESTMailboxWebSocket covers the init, challenge and signature exchange,
+// delivery of the authenticated recipient's backlog, and signature rejection.
+func TestRESTMailboxWebSocket(t *testing.T) {
+	t.Parallel()
+
+	for _, validSignature := range []bool{true, false} {
+		name := "valid signature"
+		if !validSignature {
+			name = "invalid signature"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server, store, signature := newMailboxRESTServer(
+				t, restTestTimeout,
+			)
+			receiver := test.RandPubKey(t)
+			message := &authmailbox.Message{
+				ID:               1,
+				ReceiverKey:      *receiver,
+				EncryptedPayload: []byte("encrypted proof"),
+				ProofBlockHeight: 1,
+			}
+			_, err := store.StoreMessage(
+				t.Context(), proof.TxProof{
+					ClaimedOutPoint: test.RandOp(t),
+				}, message,
+			)
+			require.NoError(t, err)
+			other := *message
+			other.ID = 2
+			other.ReceiverKey = *test.RandPubKey(t)
+			_, err = store.StoreMessage(
+				t.Context(), proof.TxProof{
+					ClaimedOutPoint: test.RandOp(t),
+				}, &other,
+			)
+			require.NoError(t, err)
+
+			conn := dialRESTWebSocket(
+				t, server, mailboxReceiveURI+"?method=POST",
+			)
+			init := &mboxrpc.InitReceive{
+				ReceiverId: receiver.SerializeCompressed(),
+			}
+			init.StartBlockHeightInclusive = 1
+			initRequest := &mboxrpc.ReceiveMessagesRequest_Init{
+				Init: init,
+			}
+			writeMailboxRequest(
+				t, conn, &mboxrpc.ReceiveMessagesRequest{
+					RequestType: initRequest,
+				},
+			)
+			challenge := readMailboxResponse(t, conn).GetChallenge()
+			require.NotNil(t, challenge)
+			require.Len(t, challenge.ChallengeHash, 32)
+
+			if !validSignature {
+				signature = bytes.Clone(signature)
+				signature[0] ^= 1
+			}
+			authSig := &mboxrpc.AuthSignature{Signature: signature}
+			authRequest := &mboxrpc.ReceiveMessagesRequest_AuthSig{
+				AuthSig: authSig,
+			}
+			writeMailboxRequest(
+				t, conn, &mboxrpc.ReceiveMessagesRequest{
+					RequestType: authRequest,
+				},
+			)
+			if !validSignature {
+				_, payload, err := conn.ReadMessage()
+				require.NoError(t, err)
+				require.Contains(t, string(payload),
+					"signature not valid")
+				require.NotContains(t, string(payload),
+					"auth_success")
+				return
+			}
+
+			auth := readMailboxResponse(t, conn)
+			require.True(t, auth.GetAuthSuccess())
+			messages := readMailboxResponse(t, conn).GetMessages()
+			require.NotNil(t, messages)
+			require.Len(t, messages.Messages, 1)
+			expected := authmailbox.MarshalMessage(message)
+			require.True(t, proto.Equal(
+				expected, messages.Messages[0],
+			))
+		})
+	}
+}
+
+// initMailboxReceive starts the receive handshake without authenticating.
+func initMailboxReceive(t *testing.T,
+	conn *websocket.Conn) *mboxrpc.ReceiveMessagesRequest {
+
+	t.Helper()
+
+	receiver := test.RandPubKey(t)
+	init := &mboxrpc.InitReceive{ReceiverId: receiver.SerializeCompressed()}
+	request := &mboxrpc.ReceiveMessagesRequest{
+		RequestType: &mboxrpc.ReceiveMessagesRequest_Init{Init: init},
+	}
+	writeMailboxRequest(t, conn, request)
+	challenge := readMailboxResponse(t, conn).GetChallenge()
+	require.NotNil(t, challenge)
+	require.Len(t, challenge.ChallengeHash, 32)
+
+	return request
+}
+
+// assertMailboxClosed checks both the server's error and socket teardown. A
+// client-side read deadline must not be mistaken for a server disconnect.
+func assertMailboxClosed(t *testing.T, conn *websocket.Conn, reason string) {
+	t.Helper()
+
+	_, payload, err := conn.ReadMessage()
+	require.NoError(t, err)
+	require.Contains(t, string(payload), reason)
+	_, _, err = conn.ReadMessage()
+	var closeErr *websocket.CloseError
+	require.ErrorAs(t, err, &closeErr)
+}
+
+// TestRESTMailboxAuthTimeout verifies clients cannot keep an unauthenticated
+// WebSocket open by sending nothing, an incomplete JSON document, or only Init.
+func TestRESTMailboxAuthTimeout(t *testing.T) {
+	t.Parallel()
+
+	const authTimeout = 100 * time.Millisecond
+	for _, input := range []string{"nothing", "partial JSON", "init only"} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+
+			server, _, _ := newMailboxRESTServer(t, authTimeout)
+			conn := dialRESTWebSocket(
+				t, server, mailboxReceiveURI+"?method=POST",
+			)
+			deadline := time.Now().Add(authTimeout + time.Second)
+			require.NoError(t, conn.SetReadDeadline(deadline))
+			switch input {
+			case "nothing":
+			case "partial JSON":
+				payload := []byte(`{"init":`)
+				require.NoError(t, conn.WriteMessage(
+					websocket.TextMessage, payload,
+				))
+			case "init only":
+				initMailboxReceive(t, conn)
+			}
+			assertMailboxClosed(
+				t, conn, "no auth received before timeout",
+			)
+		})
+	}
+}
+
+// TestRESTMailboxPostAuthMessage verifies extra authentication messages close
+// an authenticated stream instead of restarting its handshake or subscription.
+func TestRESTMailboxPostAuthMessage(t *testing.T) {
+	t.Parallel()
+
+	for _, input := range []string{"init", "auth signature"} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+
+			server, _, signature := newMailboxRESTServer(
+				t, restTestTimeout,
+			)
+			conn := dialRESTWebSocket(
+				t, server, mailboxReceiveURI+"?method=POST",
+			)
+			init := initMailboxReceive(t, conn)
+			sig := &mboxrpc.AuthSignature{Signature: signature}
+			authSig := &mboxrpc.ReceiveMessagesRequest_AuthSig{
+				AuthSig: sig,
+			}
+			auth := &mboxrpc.ReceiveMessagesRequest{
+				RequestType: authSig,
+			}
+			writeMailboxRequest(t, conn, auth)
+			require.True(t,
+				readMailboxResponse(t, conn).GetAuthSuccess())
+
+			request := init
+			if input == "auth signature" {
+				request = auth
+			}
+			writeMailboxRequest(t, conn, request)
+			assertMailboxClosed(t, conn, "already authenticated")
+		})
+	}
+}
+
+// TestRESTWebSocketUnary verifies other routes still half-close their request
+// after the first message, including paths resembling the receive route.
+func TestRESTWebSocketUnary(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{
+		"/v1/taproot-assets/mailbox/info",
+		"/v1/taproot-assets/mailbox/send",
+		"/v1/taproot-assets/mailbox/remove",
+		"/v1/taproot-assets/mailbox/receive/extra",
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			backend := http.HandlerFunc(func(w http.ResponseWriter,
+				r *http.Request) {
+
+				payload, err := io.ReadAll(r.Body)
+				if err != nil {
+					http.Error(
+						w, err.Error(),
+						http.StatusBadRequest,
+					)
+					return
+				}
+				_, _ = w.Write(payload)
+			})
+			handler := newRESTHandler(backend, 0, 0)
+			server := httptest.NewServer(handler)
+			t.Cleanup(server.Close)
+			conn := dialRESTWebSocket(
+				t, server, path+"?method=POST",
+			)
+			require.NoError(t, conn.WriteMessage(
+				websocket.TextMessage, []byte("{}"),
+			))
+			_, payload, err := conn.ReadMessage()
+			require.NoError(t, err)
+			require.JSONEq(t, "{}", string(payload))
+		})
+	}
+}
+
+// TestRESTWebSocketReadLimit ensures oversized messages are rejected by the
+// proxy before being forwarded, independently of gRPC message validation.
+func TestRESTWebSocketReadLimit(t *testing.T) {
+	t.Parallel()
+
+	forwarded := make(chan int64, 1)
+	backend := http.HandlerFunc(func(_ http.ResponseWriter,
+		r *http.Request) {
+
+		n, _ := io.Copy(io.Discard, r.Body)
+		forwarded <- n
+	})
+	server := httptest.NewServer(newRESTHandler(backend, 0, 0))
+	t.Cleanup(server.Close)
+	conn := dialRESTWebSocket(t, server, mailboxReceiveURI+"?method=POST")
+
+	// The peer may close the socket while WriteMessage is still writing.
+	writeErr := conn.WriteMessage(websocket.TextMessage,
+		bytes.Repeat([]byte("x"), lnrpc.MaxWsMsgSize+1))
+	t.Logf("oversized message write: %v", writeErr)
+	_, _, err := conn.ReadMessage()
+	require.True(t, websocket.IsCloseError(
+		err, websocket.CloseMessageTooBig,
+	), "expected size-limit close, got %v", err)
+	select {
+	case n := <-forwarded:
+		require.Zero(t, n)
+	case <-time.After(restTestTimeout):
+		t.Fatal("backend did not finish after size-limit rejection")
+	}
+}
+
+// TestRESTMailboxInfo verifies ordinary HTTP requests still reach the gateway.
+func TestRESTMailboxInfo(t *testing.T) {
+	t.Parallel()
+
+	server, _, _ := newMailboxRESTServer(t, restTestTimeout)
+	client := &http.Client{Timeout: restTestTimeout}
+	url := server.URL + "/v1/taproot-assets/mailbox/info"
+	response, err := client.Get(url)
+	require.NoError(t, err)
+	defer response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	payload, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	info := &mboxrpc.MailboxInfoResponse{}
+	err = taprpc.RESTJsonUnmarshalOpts.Unmarshal(payload, info)
+	require.NoError(t, err)
+	require.Positive(t, info.ServerTime)
+	require.Zero(t, info.MessageCount)
+}
