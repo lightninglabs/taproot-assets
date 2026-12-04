@@ -986,8 +986,8 @@ func testRfqPortfolioPilotRpc(t *harnessTest) {
 	// Sub-test: Buy order with fill cap.
 	//
 	// Set pilot fill amount to 3. Submit a buy order with
-	// AssetMaxAmt = 6. The accepted quote should report
-	// AcceptedMaxAmount = 3.
+	// AssetMaxAmt = 6 that accepts any partial fill. The accepted
+	// quote should report AcceptedMaxAmount = 3.
 	// -----------------------------------------------------------------
 	t.Log("Sub-test: buy order with fill cap")
 
@@ -1005,6 +1005,7 @@ func testRfqPortfolioPilotRpc(t *harnessTest) {
 			},
 		},
 		AssetMaxAmt: 6,
+		AssetMinAmt: fn.Ptr[uint64](0),
 		Expiry:      buyOrderExpiry,
 		PeerPubKey:  ts.BobLnd.PubKey[:],
 		TimeoutSeconds: uint32(

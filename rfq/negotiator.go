@@ -434,14 +434,15 @@ func (n *Negotiator) HandleIncomingQuoteRequest(ctx context.Context,
 					return
 				}
 
-				status := checkAllConstraints(
-					request, assetRate.Rate, fillAmount,
+				status := CheckConstraints(
+					request.Constraints(), assetRate.Rate,
+					fillAmount,
 				)
 				if status != ValidAcceptQuoteRespStatus {
 					msg := rfqmsg.NewReject(
 						request.MsgPeer(),
 						request.MsgID(),
-						rejectForStatus(status),
+						RejectForStatus(status),
 					)
 					sendOutgoingMsg(msg)
 					return
@@ -550,13 +551,37 @@ func (n *Negotiator) HandleOutgoingSellOrder(ctx context.Context,
 	return request.ID, err
 }
 
+// checkAcceptConstraints returns an invalid quote event if an accepted
+// quote violates the constraints of its original request. The check runs
+// before the portfolio pilot's verification, and also when that
+// verification is skipped.
+func checkAcceptConstraints(
+	accept rfqmsg.Accept) fn.Option[InvalidQuoteRespEvent] {
+
+	status := CheckConstraints(
+		accept.OriginalRequest().Constraints(),
+		accept.AcceptedRate().Rate, accept.AcceptedFillAmount(),
+	)
+	if status == ValidAcceptQuoteRespStatus {
+		return fn.None[InvalidQuoteRespEvent]()
+	}
+
+	return fn.Some(*NewInvalidQuoteRespEvent(accept, status))
+}
+
 // HandleIncomingBuyAccept handles an incoming buy accept message. This method
 // is called when a peer accepts a quote request from this node. The method
-// delegates validation to the portfolio pilot. Once validation is complete,
-// the finalise callback function is called.
+// checks the accept against the constraints of its request, then delegates
+// validation to the portfolio pilot. Once validation is complete, the
+// finalise callback function is called.
 func (n *Negotiator) HandleIncomingBuyAccept(ctx context.Context,
 	msg rfqmsg.BuyAccept,
 	finalise func(rfqmsg.BuyAccept, fn.Option[InvalidQuoteRespEvent])) {
+
+	if event := checkAcceptConstraints(&msg); event.IsSome() {
+		finalise(msg, event)
+		return
+	}
 
 	if n.cfg.SkipQuoteAcceptVerify {
 		finalise(msg, fn.None[InvalidQuoteRespEvent]())
@@ -605,11 +630,17 @@ func (n *Negotiator) HandleIncomingBuyAccept(ctx context.Context,
 
 // HandleIncomingSellAccept handles an incoming sell accept message. This method
 // is called when a peer accepts a quote request from this node. The method
-// delegates validation to the portfolio pilot. Once validation is complete,
-// the finalise callback function is called.
+// checks the accept against the constraints of its request, then delegates
+// validation to the portfolio pilot. Once validation is complete, the
+// finalise callback function is called.
 func (n *Negotiator) HandleIncomingSellAccept(ctx context.Context,
 	msg rfqmsg.SellAccept,
 	finalise func(rfqmsg.SellAccept, fn.Option[InvalidQuoteRespEvent])) {
+
+	if event := checkAcceptConstraints(&msg); event.IsSome() {
+		finalise(msg, event)
+		return
+	}
 
 	if n.cfg.SkipQuoteAcceptVerify {
 		finalise(msg, fn.None[InvalidQuoteRespEvent]())

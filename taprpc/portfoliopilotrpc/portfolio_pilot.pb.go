@@ -719,8 +719,11 @@ type BuyRequest struct {
 	AssetRateLimit *FixedPoint `protobuf:"bytes,7,opt,name=asset_rate_limit,json=assetRateLimit,proto3" json:"asset_rate_limit,omitempty"`
 	// execution_policy is the optional execution policy for this request.
 	ExecutionPolicy ExecutionPolicy `protobuf:"varint,8,opt,name=execution_policy,json=executionPolicy,proto3,enum=portfoliopilotrpc.ExecutionPolicy" json:"execution_policy,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// rfq_id is the 32-byte ID of the quote request, as reported by
+	// rfqrpc's ForwardingHistory for swaps settled against the quote.
+	RfqId         []byte `protobuf:"bytes,9,opt,name=rfq_id,json=rfqId,proto3" json:"rfq_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BuyRequest) Reset() {
@@ -809,6 +812,13 @@ func (x *BuyRequest) GetExecutionPolicy() ExecutionPolicy {
 	return ExecutionPolicy_EXECUTION_POLICY_IOC
 }
 
+func (x *BuyRequest) GetRfqId() []byte {
+	if x != nil {
+		return x.RfqId
+	}
+	return nil
+}
+
 // SellRequest represents a request to sell the subject asset.
 type SellRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -835,8 +845,11 @@ type SellRequest struct {
 	// intends to swap, excluding any routing fee budget. A value of 0 means
 	// unset.
 	PaymentSwapAmount uint64 `protobuf:"varint,9,opt,name=payment_swap_amount,json=paymentSwapAmount,proto3" json:"payment_swap_amount,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// rfq_id is the 32-byte ID of the quote request, as reported by
+	// rfqrpc's ForwardingHistory for swaps settled against the quote.
+	RfqId         []byte `protobuf:"bytes,10,opt,name=rfq_id,json=rfqId,proto3" json:"rfq_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SellRequest) Reset() {
@@ -930,6 +943,13 @@ func (x *SellRequest) GetPaymentSwapAmount() uint64 {
 		return x.PaymentSwapAmount
 	}
 	return 0
+}
+
+func (x *SellRequest) GetRfqId() []byte {
+	if x != nil {
+		return x.RfqId
+	}
+	return nil
 }
 
 // ResolveRequestRequest specifies a quote request to resolve.
@@ -1521,7 +1541,7 @@ const file_portfoliopilotrpc_portfolio_pilot_proto_rawDesc = "" +
 	"\x05scale\x18\x02 \x01(\rR\x05scale\"i\n" +
 	"\tAssetRate\x121\n" +
 	"\x04rate\x18\x01 \x01(\v2\x1d.portfoliopilotrpc.FixedPointR\x04rate\x12)\n" +
-	"\x10expiry_timestamp\x18\x02 \x01(\x04R\x0fexpiryTimestamp\"\xd7\x03\n" +
+	"\x10expiry_timestamp\x18\x02 \x01(\x04R\x0fexpiryTimestamp\"\xee\x03\n" +
 	"\n" +
 	"BuyRequest\x12J\n" +
 	"\x0fasset_specifier\x18\x01 \x01(\v2!.portfoliopilotrpc.AssetSpecifierR\x0eassetSpecifier\x12(\n" +
@@ -1531,7 +1551,8 @@ const file_portfoliopilotrpc_portfolio_pilot_proto_rawDesc = "" +
 	"\apeer_id\x18\x05 \x01(\fR\x06peerId\x12(\n" +
 	"\x10asset_min_amount\x18\x06 \x01(\x04R\x0eassetMinAmount\x12G\n" +
 	"\x10asset_rate_limit\x18\a \x01(\v2\x1d.portfoliopilotrpc.FixedPointR\x0eassetRateLimit\x12M\n" +
-	"\x10execution_policy\x18\b \x01(\x0e2\".portfoliopilotrpc.ExecutionPolicyR\x0fexecutionPolicy\"\x90\x04\n" +
+	"\x10execution_policy\x18\b \x01(\x0e2\".portfoliopilotrpc.ExecutionPolicyR\x0fexecutionPolicy\x12\x15\n" +
+	"\x06rfq_id\x18\t \x01(\fR\x05rfqId\"\xa7\x04\n" +
 	"\vSellRequest\x12J\n" +
 	"\x0fasset_specifier\x18\x01 \x01(\v2!.portfoliopilotrpc.AssetSpecifierR\x0eassetSpecifier\x12,\n" +
 	"\x12payment_max_amount\x18\x02 \x01(\x04R\x10paymentMaxAmount\x12D\n" +
@@ -1541,7 +1562,9 @@ const file_portfoliopilotrpc_portfolio_pilot_proto_rawDesc = "" +
 	"\x12payment_min_amount\x18\x06 \x01(\x04R\x10paymentMinAmount\x12G\n" +
 	"\x10asset_rate_limit\x18\a \x01(\v2\x1d.portfoliopilotrpc.FixedPointR\x0eassetRateLimit\x12M\n" +
 	"\x10execution_policy\x18\b \x01(\x0e2\".portfoliopilotrpc.ExecutionPolicyR\x0fexecutionPolicy\x12.\n" +
-	"\x13payment_swap_amount\x18\t \x01(\x04R\x11paymentSwapAmount\"\xa9\x01\n" +
+	"\x13payment_swap_amount\x18\t \x01(\x04R\x11paymentSwapAmount\x12\x15\n" +
+	"\x06rfq_id\x18\n" +
+	" \x01(\fR\x05rfqId\"\xa9\x01\n" +
 	"\x15ResolveRequestRequest\x12@\n" +
 	"\vbuy_request\x18\x01 \x01(\v2\x1d.portfoliopilotrpc.BuyRequestH\x00R\n" +
 	"buyRequest\x12C\n" +
