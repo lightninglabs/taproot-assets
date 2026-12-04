@@ -10311,6 +10311,10 @@ func (r *RPCServer) SendPayment(req *tchrpc.SendPaymentRequest,
 	pReq := req.PaymentRequest
 	ctx := stream.Context()
 
+	if err := validateSendPaymentRateLimit(req); err != nil {
+		return err
+	}
+
 	assetID, groupKey, err := parseAssetSpecifier(
 		req.AssetId, "", req.GroupKey, "",
 	)
@@ -10491,6 +10495,7 @@ func (r *RPCServer) SendPayment(req *tchrpc.SendPaymentRequest,
 		acquiredQuotes := r.acquirePaymentQuotes(
 			ctx, &rpcSpecifier, parsedReq, chanMap,
 			req.AllowOverpay, payHash, req.PriceOracleMetadata,
+			req.AssetRateLimit,
 		)
 
 		// Send out the information about the acquired quotes on the
@@ -11914,6 +11919,34 @@ func validateInvoiceExpiry(expiry int64) error {
 	return nil
 }
 
+// validateSendPaymentRateLimit returns an error if a SendPayment request
+// sets asset_rate_limit together with an RFQ ID, a keysend record or
+// first-hop custom records. The request's payment request must be set.
+func validateSendPaymentRateLimit(req *tchrpc.SendPaymentRequest) error {
+	if req.AssetRateLimit == nil {
+		return nil
+	}
+
+	pReq := req.PaymentRequest
+	_, isKeysend := pReq.DestCustomRecords[record.KeySendType]
+
+	switch {
+	case req.RfqId != nil:
+		return fmt.Errorf("asset_rate_limit cannot be used with " +
+			"rfq_id")
+
+	case isKeysend:
+		return fmt.Errorf("asset_rate_limit cannot be used with " +
+			"keysend payments")
+
+	case len(pReq.FirstHopCustomRecords) > 0:
+		return fmt.Errorf("asset_rate_limit cannot be used with " +
+			"first-hop custom records")
+	}
+
+	return nil
+}
+
 // validateInvoiceAmount validates the quote against the invoice we're trying to
 // add. It returns the value in msat that should be included in the invoice.
 func validateInvoiceAmount(acceptedQuote *rfqrpc.PeerAcceptedBuyQuote,
@@ -12072,8 +12105,8 @@ func (r *RPCServer) acquireBuyOrder(ctx context.Context,
 // is returned.
 func (r *RPCServer) acquirePaymentQuotes(ctx context.Context,
 	rpcSpecifier *rfqrpc.AssetSpecifier, parsedReq parsedPaymentRequest,
-	chanMap rfq.PeerChanMap, overpay bool, payHash string,
-	metadata string) []*rfqrpc.PeerAcceptedSellQuote {
+	chanMap rfq.PeerChanMap, overpay bool, payHash string, metadata string,
+	assetRateLimit *rfqrpc.FixedPoint) []*rfqrpc.PeerAcceptedSellQuote {
 
 	var acquiredQuotes []*rfqrpc.PeerAcceptedSellQuote
 
@@ -12098,7 +12131,7 @@ func (r *RPCServer) acquirePaymentQuotes(ctx context.Context,
 
 			quote, err := r.acquireSellQuote(
 				rpcCtx, rpcSpecifier, parsedReq, &peer,
-				metadata,
+				metadata, assetRateLimit,
 			)
 			if err != nil {
 				fn.SendOrDone(collectorCtx, errorCollector, err)
@@ -12174,12 +12207,15 @@ func newPaymentSellOrderRequest(rpcSpecifier *rfqrpc.AssetSpecifier,
 // parameters and returns the quote if the negotiation was successful.
 func (r *RPCServer) acquireSellQuote(ctx context.Context,
 	rpcSpecifier *rfqrpc.AssetSpecifier, parsedReq parsedPaymentRequest,
-	peerPubKey *route.Vertex,
-	metadata string) (*rfqrpc.PeerAcceptedSellQuote, error) {
+	peerPubKey *route.Vertex, metadata string,
+	assetRateLimit *rfqrpc.FixedPoint) (*rfqrpc.PeerAcceptedSellQuote,
+	error) {
 
 	request := newPaymentSellOrderRequest(
 		rpcSpecifier, parsedReq, peerPubKey, metadata,
 	)
+	request.AssetRateLimit = assetRateLimit
+
 	resp, err := r.AddAssetSellOrder(ctx, request)
 	if err != nil {
 		return nil, fmt.Errorf("error adding sell order: %w", err)
