@@ -464,6 +464,7 @@ func rpcMarshalBuyRequest(
 		PriceOracleMetadata: req.PriceOracleMetadata,
 		PeerId:              peer[:],
 		AssetMinAmount:      req.AssetMinAmt.UnwrapOr(0),
+		RfqId:               req.ID[:],
 		AssetRateLimit:      rpcRateLimit,
 		ExecutionPolicy: marshalExecutionPolicy(
 			req.ExecutionPolicy,
@@ -520,6 +521,7 @@ func rpcMarshalSellRequest(
 		PeerId:              peer[:],
 		PaymentMinAmount:    paymentMinAmt,
 		PaymentSwapAmount:   uint64(req.PaymentSwapAmt.UnwrapOr(0)),
+		RfqId:               req.ID[:],
 		AssetRateLimit:      rpcRateLimit,
 		ExecutionPolicy: marshalExecutionPolicy(
 			req.ExecutionPolicy,
