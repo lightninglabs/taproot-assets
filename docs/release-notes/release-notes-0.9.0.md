@@ -254,6 +254,10 @@
   inputs as well, so it accepts an asset with a time locked input in its
   history.
 
+* [PR#2354](https://github.com/lightninglabs/taproot-assets/pull/2354)
+  makes `AddInvoice` return an error for an invoice amount given in
+  satoshis when no price oracle is configured.
+
 # New Features
 
 ## Functional Enhancements
@@ -370,6 +374,12 @@
   rewound or replaced (e.g. restored from a backup) is detected and
   reconciled by resetting the sync cursor.
 
+* [PR#2354](https://github.com/lightninglabs/taproot-assets/pull/2354)
+  makes tapd check a quote that a peer accepts against the constraints of
+  the original request, such as its `asset_rate_limit`, before the
+  portfolio pilot verifies it. A quote that breaks them is rejected, also
+  when `experimental.rfq.skipquoteacceptverify` is set.
+
 ## RPC Updates
 
 * [PR#2287](https://github.com/lightninglabs/taproot-assets/pull/2287)
@@ -409,6 +419,22 @@
   and stores it in its proof archive, replacing any older copy, so the
   transfer confirms without the proof being imported into the wallet or the
   universe.
+
+* [PR#2354](https://github.com/lightninglabs/taproot-assets/pull/2354)
+  adds the `rfq_id` of the quote request to the `BuyRequest` and
+  `SellRequest` messages of `portfoliopilotrpc`.
+
+* [PR#2354](https://github.com/lightninglabs/taproot-assets/pull/2354)
+  corrects the documentation of the `min_timestamp` and `max_timestamp`
+  fields of `ForwardingHistory` in `rfqrpc`. They bound the time a forward
+  opened.
+
+* [PR#2354](https://github.com/lightninglabs/taproot-assets/pull/2354)
+  adds an optional `asset_rate_limit` to `SendPayment` in
+  `tapchannelrpc`, a rate ceiling in asset units per BTC. It is
+  forwarded as the rate limit of each sell order negotiated to pay an
+  invoice. A request that combines it with `rfq_id`, a keysend payment
+  or first-hop custom records is rejected.
 
 ## tapcli Updates
 
@@ -577,7 +603,27 @@
   `DecryptSendFragment` takes the shared key derivation as a function
   and needs no lnd signer. The message format is unchanged.
 
+* [PR#2354](https://github.com/lightninglabs/taproot-assets/pull/2354)
+  makes the `rfq` package export `CheckConstraints`, `RejectForStatus`,
+  `MarshalPortfolioQuoteRespStatus` and `MarshalPortfolioRejectErr`,
+  and the `rpcutils` package export `UnmarshalPortfolioBuyConstraints`
+  and `UnmarshalPortfolioSellConstraints`. These derive the limit-order
+  constraints of a `portfoliopilotrpc` buy or sell request, run the
+  constraint checks of the internal portfolio pilot, and map the
+  result to a `portfoliopilotrpc` quote status or reject error.
+
 ## Tooling and Documentation
+
+* [PR#2354](https://github.com/lightninglabs/taproot-assets/pull/2354)
+  rewrites the portfolio pilot guide as a user guide with a safety
+  section. The example portfolio pilot prices a single configured asset
+  from a reference price, ignores peer rate hints, rejects requests while
+  the reference price is stale, checks peer quotes against the reference
+  price, and serves TLS with a persisted certificate and macaroon
+  authentication. It degrades trading on a negative trade edge or an
+  inventory floor, read from tapd and lnd, and halts it on an exposure
+  limit, a price jump, repeated out-of-tolerance peer quotes, a larger
+  negative trade edge, or a halt file.
 
 # Contributors (Alphabetical Order)
 
