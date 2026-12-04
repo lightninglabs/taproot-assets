@@ -1194,7 +1194,7 @@ func (b *Cultivator) stateStep(currentState BatchState) (BatchState, error) {
 		}
 
 		vCtx := b.verifierCtx(ctx)
-		mintingProofs, err := proof.NewMintingBlobs(
+		mintingProofs, err := proof.NewVerifiedMintingProofs(
 			baseProof, vCtx,
 			proof.WithAssetMetaReveals(b.cfg.Batch.AssetMetas),
 			proof.WithSiblingPreimage(batchSibling),
@@ -1235,13 +1235,15 @@ func (b *Cultivator) stateStep(currentState BatchState) (BatchState, error) {
 
 			mintingProof := mintingProofs[scriptKey]
 
-			proofBlob, err := b.storeMintingProof(
-				ctx, newAsset, mintingProof, vCtx,
+			err := b.cfg.ProofFiles.ImportVerifiedProofs(
+				ctx, false, mintingProof,
 			)
 			if err != nil {
 				return fmt.Errorf("unable to store "+
 					"proof: %w", err)
 			}
+
+			proofBlob := mintingProof.AnnotatedProof().Blob
 
 			proofMutex.Lock()
 			mintingProofBlobs[scriptKey] = proofBlob
@@ -1318,35 +1320,6 @@ func (b *Cultivator) stateStep(currentState BatchState) (BatchState, error) {
 	default:
 		return 0, fmt.Errorf("unknown state: %v", currentState)
 	}
-}
-
-// storeMintingProof stores the minting proof for a new asset in the proof
-// store and returns the encoded proof blob.
-func (b *Cultivator) storeMintingProof(ctx context.Context,
-	a *asset.Asset, mintingProof *proof.Proof,
-	vCtx proof.VerifierCtx) (proof.Blob, error) {
-
-	assetID := a.ID()
-	blob, err := proof.EncodeAsProofFile(mintingProof)
-	if err != nil {
-		return nil, fmt.Errorf("unable to encode proof file: %w", err)
-	}
-
-	fullProof := &proof.AnnotatedProof{
-		Locator: proof.Locator{
-			AssetID:   &assetID,
-			ScriptKey: *a.ScriptKey.PubKey,
-			OutPoint:  fn.Ptr(mintingProof.OutPoint()),
-		},
-		Blob: blob,
-	}
-
-	err = b.cfg.ProofFiles.ImportProofs(ctx, vCtx, false, fullProof)
-	if err != nil {
-		return nil, fmt.Errorf("unable to insert proofs: %w", err)
-	}
-
-	return blob, nil
 }
 
 // AssetMintEvent is an event which is sent to the Cultivator's event

@@ -50,8 +50,9 @@ func VerifyAnnotatedProofs(ctx context.Context, vCtx VerifierCtx,
 	)
 }
 
-// VerifyAnnotatedProofsWithVerifier verifies and enriches the given proofs
-// with the specified verifier and returns the verified wrappers.
+// VerifyAnnotatedProofsWithVerifier verifies and enriches copies of the given
+// proofs with the specified verifier and returns the verified wrappers. The
+// given proofs are left unchanged, and share no data with the wrappers.
 func VerifyAnnotatedProofsWithVerifier(ctx context.Context, verifier Verifier,
 	vCtx VerifierCtx,
 	proofs ...*AnnotatedProof) ([]VerifiedAnnotatedProof, error) {
@@ -64,7 +65,8 @@ func VerifyAnnotatedProofsWithVerifier(ctx context.Context, verifier Verifier,
 		return nil, nil
 	}
 
-	err := fn.ParSlice(ctx, proofs, func(c context.Context,
+	owned := fn.Map(proofs, copyAnnotatedProof)
+	err := fn.ParSlice(ctx, owned, func(c context.Context,
 		proof *AnnotatedProof) error {
 
 		return verifyAnnotatedProof(c, verifier, vCtx, proof)
@@ -73,8 +75,28 @@ func VerifyAnnotatedProofsWithVerifier(ctx context.Context, verifier Verifier,
 		return nil, err
 	}
 
-	verified := fn.Map(proofs, newVerifiedAnnotatedProof)
+	verified := fn.Map(owned, newVerifiedAnnotatedProof)
 	return verified, nil
+}
+
+// copyAnnotatedProof copies the locator and blob of the given proof. The
+// asset snapshot is left out, as verification replaces it.
+func copyAnnotatedProof(proof *AnnotatedProof) *AnnotatedProof {
+	locator := proof.Locator
+	if locator.AssetID != nil {
+		locator.AssetID = fn.Ptr(*locator.AssetID)
+	}
+	if locator.GroupKey != nil {
+		locator.GroupKey = fn.Ptr(*locator.GroupKey)
+	}
+	if locator.OutPoint != nil {
+		locator.OutPoint = fn.Ptr(*locator.OutPoint)
+	}
+
+	return &AnnotatedProof{
+		Locator: locator,
+		Blob:    bytes.Clone(proof.Blob),
+	}
 }
 
 // verifyAnnotatedProof verifies and enriches a single annotated proof using

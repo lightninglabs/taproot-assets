@@ -9,6 +9,7 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/taproot-assets/asset"
 	"github.com/lightninglabs/taproot-assets/commitment"
+	"github.com/lightninglabs/taproot-assets/fn"
 )
 
 // Blob either represents a serialized proof file, including the checksum or a
@@ -259,6 +260,58 @@ func WithGenOption(genOpts GenOption) MintingBlobOption {
 func NewMintingBlobs(params *MintParams, vCtx VerifierCtx,
 	blobOpts ...MintingBlobOption) (AssetProofs, error) {
 
+	proofs, _, err := mintingProofs(params, vCtx, blobOpts...)
+	if err != nil {
+		return nil, err
+	}
+
+	return proofs, nil
+}
+
+// NewVerifiedMintingProofs builds and verifies the minting proofs for a batch
+// as NewMintingBlobs does, and returns each one encoded as a proof file and
+// wrapped as a verified annotated proof, keyed by its asset's script key.
+func NewVerifiedMintingProofs(params *MintParams, vCtx VerifierCtx,
+	blobOpts ...MintingBlobOption) (
+	map[asset.SerializedKey]VerifiedAnnotatedProof, error) {
+
+	proofs, snapshots, err := mintingProofs(params, vCtx, blobOpts...)
+	if err != nil {
+		return nil, err
+	}
+
+	verified := make(
+		map[asset.SerializedKey]VerifiedAnnotatedProof, len(proofs),
+	)
+	for key, proof := range proofs {
+		blob, err := EncodeAsProofFile(proof)
+		if err != nil {
+			return nil, fmt.Errorf("unable to encode proof file: "+
+				"%w", err)
+		}
+
+		assetID := proof.Asset.ID()
+		verified[key] = newVerifiedAnnotatedProof(&AnnotatedProof{
+			Locator: Locator{
+				AssetID:   &assetID,
+				ScriptKey: *proof.Asset.ScriptKey.PubKey,
+				OutPoint:  fn.Ptr(proof.OutPoint()),
+			},
+			Blob:          blob,
+			AssetSnapshot: snapshots[key],
+		})
+	}
+
+	return verified, nil
+}
+
+// mintingProofs builds the minting proofs for a batch and verifies each one,
+// returning the proofs along with the asset snapshots their verification
+// produced, both keyed by script key.
+func mintingProofs(params *MintParams, vCtx VerifierCtx,
+	blobOpts ...MintingBlobOption) (AssetProofs,
+	map[asset.SerializedKey]*AssetSnapshot, error) {
+
 	opts := defaultMintingBlobOpts()
 	for _, blobOpt := range blobOpts {
 		blobOpt(opts)
@@ -269,35 +322,38 @@ func NewMintingBlobs(params *MintParams, vCtx VerifierCtx,
 		opts.genConfig.TransitionVersion,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	proofs, err := committedProofs(
 		base, params.TaprootAssetRoot, vCtx.GroupAnchorVerifier, opts,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	ctx := context.Background()
 
 	// Verify the generated proofs.
+	snapshots := make(map[asset.SerializedKey]*AssetSnapshot, len(proofs))
 	for key := range proofs {
 		proof := proofs[key]
 
 		lookup, err := vCtx.ChainLookupGen.GenProofChainLookup(proof)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
-		_, err = proof.Verify(ctx, nil, lookup, vCtx)
+		snapshot, err := proof.Verify(ctx, nil, lookup, vCtx)
 		if err != nil {
-			return nil, fmt.Errorf("invalid proof file generated: "+
-				"%w", err)
+			return nil, nil, fmt.Errorf("invalid proof file "+
+				"generated: %w", err)
 		}
+
+		snapshots[key] = snapshot
 	}
 
-	return proofs, nil
+	return proofs, snapshots, nil
 }
 
 // baseProof creates the basic proof template that contains all anchor

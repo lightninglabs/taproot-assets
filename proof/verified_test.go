@@ -44,7 +44,7 @@ func TestVerifyAnnotatedProofs(t *testing.T) {
 		require.Len(t, verified, 1)
 
 		verifiedProof := verified[0].AnnotatedProof()
-		require.Same(t, annotated, verifiedProof)
+		require.NotSame(t, annotated, verifiedProof)
 		require.NotNil(t, verifiedProof.AssetSnapshot)
 		require.NotNil(t, verifiedProof.AssetID)
 		require.Equal(t, lastProof.Asset.ID(), *verifiedProof.AssetID)
@@ -62,6 +62,16 @@ func TestVerifyAnnotatedProofs(t *testing.T) {
 				),
 			)
 		}
+
+		// Verification enriches its own copy, leaving the caller's
+		// proof unchanged, and changes to the caller's proof don't
+		// reach the verified copy.
+		require.Nil(t, annotated.AssetID)
+		require.Nil(t, annotated.AssetSnapshot)
+
+		want := bytes.Clone(proofBytes)
+		annotated.Blob[0] ^= 0xff
+		require.Equal(t, Blob(want), verifiedProof.Blob)
 	})
 
 	t.Run("invalid proof", func(t *testing.T) {
