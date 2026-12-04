@@ -849,3 +849,166 @@ func TestHandleOutgoingSellOrderSwapAmt(t *testing.T) {
 		})
 	}
 }
+
+// TestHandleIncomingAcceptConstraints checks that an accept that violates
+// the constraints of its request is invalid, with a portfolio pilot that
+// accepts every quote, both with and without quote accept verification.
+func TestHandleIncomingAcceptConstraints(t *testing.T) {
+	t.Parallel()
+
+	// At the limit rate, one asset unit is worth msatPerUnit, so the
+	// sell request amounts are the buy request amounts in msat.
+	const (
+		limit       = 1_000_000
+		msatPerUnit = 100_000
+		maxUnits    = 100
+	)
+
+	type event = fn.Option[InvalidQuoteRespEvent]
+
+	tests := []struct {
+		name string
+
+		// beyondLimit quotes one unit per BTC beyond the rate limit.
+		beyondLimit bool
+
+		// min and fill are in asset units.
+		min  fn.Option[uint64]
+		fill fn.Option[uint64]
+		fok  bool
+
+		want fn.Option[QuoteRespStatus]
+	}{{
+		name: "valid",
+		min:  fn.Some[uint64](50),
+		fill: fn.Some[uint64](60),
+	}, {
+		name:        "rate beyond limit",
+		beyondLimit: true,
+		want:        fn.Some(RateBoundMissQuoteRespStatus),
+	}, {
+		name: "fill below minimum",
+		min:  fn.Some[uint64](50),
+		fill: fn.Some[uint64](40),
+		want: fn.Some(MinFillNotMetQuoteRespStatus),
+	}, {
+		name: "fill above maximum",
+		fill: fn.Some[uint64](maxUnits + 1),
+		want: fn.Some(FillExceedsMaxQuoteRespStatus),
+	}, {
+		name: "short fill under fill-or-kill",
+		fill: fn.Some[uint64](90),
+		fok:  true,
+		want: fn.Some(FOKNotViableQuoteRespStatus),
+	}}
+
+	spec := asset.NewSpecifierFromId(asset.ID{1, 2, 3})
+	rateLimit := fn.Some(rfqmath.NewBigIntFixedPoint(limit, 0))
+	rate := func(v uint64) rfqmsg.AssetRate {
+		return rfqmsg.NewAssetRate(
+			rfqmath.NewBigIntFixedPoint(v, 0),
+			time.Now().Add(time.Hour),
+		)
+	}
+	toMsat := fn.MapOption(func(v uint64) uint64 {
+		return v * msatPerUnit
+	})
+	statusOf := fn.MapOption(
+		func(e InvalidQuoteRespEvent) QuoteRespStatus {
+			return e.Status
+		},
+	)
+
+	for _, skip := range []bool{false, true} {
+		negotiator, err := NewNegotiator(NegotiatorCfg{
+			PortfolioPilot:        &mockPortfolioPilot{},
+			OutgoingMessages:      make(chan rfqmsg.OutgoingMsg, 1),
+			SkipQuoteAcceptVerify: skip,
+			ErrChan:               make(chan error, 1),
+		})
+		require.NoError(t, err)
+
+		ctx := context.Background()
+
+		for _, tc := range tests {
+			policy := fn.None[rfqmsg.ExecutionPolicy]()
+			if tc.fok {
+				policy = fn.Some(rfqmsg.ExecutionPolicyFOK)
+			}
+
+			// The rate limit of a buy request is a floor.
+			buyRate := uint64(limit)
+			if tc.beyondLimit {
+				buyRate--
+			}
+			buy := rfqmsg.BuyAccept{
+				Request: rfqmsg.BuyRequest{
+					AssetSpecifier:  spec,
+					AssetMaxAmt:     maxUnits,
+					AssetMinAmt:     tc.min,
+					AssetRateLimit:  rateLimit,
+					ExecutionPolicy: policy,
+				},
+				AssetRate:         rate(buyRate),
+				AcceptedMaxAmount: tc.fill,
+			}
+
+			var (
+				got   event
+				fired bool
+			)
+			onBuy := func(_ rfqmsg.BuyAccept, e event) {
+				got, fired = e, true
+			}
+			negotiator.HandleIncomingBuyAccept(ctx, buy, onBuy)
+			negotiator.Wg.Wait()
+			require.True(
+				t, fired, "buy %s, skip=%v: not finalised",
+				tc.name, skip,
+			)
+			require.Equal(
+				t, tc.want, statusOf(got), "buy %s, skip=%v",
+				tc.name, skip,
+			)
+
+			// The rate limit of a sell request is a ceiling.
+			sellRate := uint64(limit)
+			if tc.beyondLimit {
+				sellRate++
+			}
+			minMsat := fn.MapOption(
+				func(v uint64) lnwire.MilliSatoshi {
+					return lnwire.MilliSatoshi(v)
+				},
+			)(toMsat(tc.min))
+			sell := rfqmsg.SellAccept{
+				Request: rfqmsg.SellRequest{
+					AssetSpecifier: spec,
+					PaymentMaxAmt: lnwire.MilliSatoshi(
+						maxUnits * msatPerUnit,
+					),
+					PaymentMinAmt:   minMsat,
+					AssetRateLimit:  rateLimit,
+					ExecutionPolicy: policy,
+				},
+				AssetRate:         rate(sellRate),
+				AcceptedMaxAmount: toMsat(tc.fill),
+			}
+
+			got, fired = fn.None[InvalidQuoteRespEvent](), false
+			onSell := func(_ rfqmsg.SellAccept, e event) {
+				got, fired = e, true
+			}
+			negotiator.HandleIncomingSellAccept(ctx, sell, onSell)
+			negotiator.Wg.Wait()
+			require.True(
+				t, fired, "sell %s, skip=%v: not finalised",
+				tc.name, skip,
+			)
+			require.Equal(
+				t, tc.want, statusOf(got), "sell %s, skip=%v",
+				tc.name, skip,
+			)
+		}
+	}
+}
