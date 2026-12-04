@@ -108,7 +108,7 @@ func TestNewMintingBlobs(t *testing.T) {
 
 	// The NewMintingBlobs will return an error if the generated proof is
 	// invalid. We'll also add the optional meta reveal data as well
-	_, err = NewMintingBlobs(&MintParams{
+	params := &MintParams{
 		BaseProofParams: BaseProofParams{
 			Block: &wire.MsgBlock{
 				Header:       *blockHeader,
@@ -128,6 +128,33 @@ func TestNewMintingBlobs(t *testing.T) {
 			}},
 		},
 		GenesisPoint: genesisTx.TxIn[0].PreviousOutPoint,
-	}, MockVerifierCtx, WithAssetMetaReveals(metaReveals))
+	}
+	_, err = NewMintingBlobs(
+		params, MockVerifierCtx, WithAssetMetaReveals(metaReveals),
+	)
 	require.NoError(t, err)
+
+	// The verified variant should return one proof file per asset, each
+	// annotated with a locator and snapshot that match its last proof.
+	verified, err := NewVerifiedMintingProofs(
+		params, MockVerifierCtx, WithAssetMetaReveals(metaReveals),
+	)
+	require.NoError(t, err)
+	require.Len(t, verified, 2)
+
+	for scriptKey, v := range verified {
+		ann := v.AnnotatedProof()
+
+		file, err := ann.Blob.AsFile()
+		require.NoError(t, err)
+		lastProof, err := file.LastProof()
+		require.NoError(t, err)
+
+		loc := ann.Locator
+		assetID := lastProof.Asset.ID()
+		require.Equal(t, scriptKey, asset.ToSerialized(&loc.ScriptKey))
+		require.Equal(t, assetID, *loc.AssetID)
+		require.Equal(t, lastProof.OutPoint(), *loc.OutPoint)
+		require.Equal(t, assetID, ann.AssetSnapshot.Asset.ID())
+	}
 }
