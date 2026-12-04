@@ -258,6 +258,15 @@
   makes `AddInvoice` return an error for an invoice amount given in
   satoshis when no price oracle is configured.
 
+* [PR#2406](https://github.com/lightninglabs/taproot-assets/pull/2406)
+  makes lnd's `ListInvoices`, `LookupInvoice` and `SubscribeInvoices`
+  and the asset-aware `ListInvoices` and `SubscribeInvoices` tolerate an
+  invoice HTLC with a custom record that uses an asset HTLC record type
+  without being a valid asset HTLC record. Any payer can put such a
+  record into the onion payload, which made these RPCs fail with an
+  `error parsing custom channel data` error for the invoice. The HTLC is
+  now returned without custom channel data.
+
 # New Features
 
 ## Functional Enhancements

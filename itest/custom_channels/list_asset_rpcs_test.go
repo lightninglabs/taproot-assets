@@ -14,6 +14,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/lightninglabs/taproot-assets/itest"
 	"github.com/lightninglabs/taproot-assets/proof"
+	"github.com/lightninglabs/taproot-assets/rfqmsg"
 	"github.com/lightninglabs/taproot-assets/taprpc/mintrpc"
 	tchrpc "github.com/lightninglabs/taproot-assets/taprpc/tapchannelrpc"
 	"github.com/lightningnetwork/lnd/lnrpc"
@@ -135,6 +136,65 @@ func testCustomChannelsListInvoicesAndPayments(_ context.Context,
 
 	btcPaymentHash := sendKeySendPayment(t.t, alice, bob, btcutil.Amount(10))
 	btcPaymentHashHex := hex.EncodeToString(btcPaymentHash[:])
+
+	// Alice also sends a BTC keysend payment with a custom record that
+	// uses the asset HTLC amount type, but isn't a valid balance list. Any
+	// payer can put such a record into the onion payload. Bob must still
+	// be able to read his invoices, both through lnd and through tapd. The
+	// subscriptions opened above must survive the invoice as well.
+	var htlcAmountType rfqmsg.HtlcAmountRecordType
+	badRecordType := uint64(htlcAmountType.TypeVal())
+	badRecordHash := sendKeySendPayment(
+		t.t, alice, bob, btcutil.Amount(10), withDestCustomRecords(
+			map[uint64][]byte{
+				badRecordType: {0xfd, 0x08, 0x01},
+			},
+		),
+	)
+
+	_, err = bob.LightningClient.ListInvoices(
+		ctx, &lnrpc.ListInvoiceRequest{
+			NumMaxInvoices: 100,
+		},
+	)
+	require.NoError(t.t, err)
+
+	var badRecordInvoice *lnrpc.Invoice
+	err = wait.NoError(func() error {
+		var err error
+		badRecordInvoice, err = bob.LightningClient.LookupInvoice(
+			ctx, &lnrpc.PaymentHash{
+				RHash: badRecordHash[:],
+			},
+		)
+		if err != nil {
+			return err
+		}
+
+		if badRecordInvoice.State != lnrpc.Invoice_SETTLED {
+			return fmt.Errorf("invoice state is %v, want %v",
+				badRecordInvoice.State, lnrpc.Invoice_SETTLED)
+		}
+
+		return nil
+	}, wait.DefaultTimeout)
+	require.NoError(t.t, err)
+	require.Len(t.t, badRecordInvoice.Htlcs, 1)
+
+	// The record is still reported as is, but there is no custom channel
+	// data for the HTLC as it doesn't carry any asset.
+	badRecordHtlc := badRecordInvoice.Htlcs[0]
+	require.Contains(t.t, badRecordHtlc.CustomRecords, badRecordType)
+	require.Empty(t.t, badRecordHtlc.CustomChannelData)
+
+	_, err = asTapd(bob).ListInvoices(
+		ctx, &tchrpc.ListInvoicesRequest{
+			Request: &lnrpc.ListInvoiceRequest{
+				NumMaxInvoices: 100,
+			},
+		},
+	)
+	require.NoError(t.t, err)
 
 	// Create a plain BTC invoice on Alice. We never settle it, but we use
 	// it later to verify that tapd's ListInvoices filters out invoices
