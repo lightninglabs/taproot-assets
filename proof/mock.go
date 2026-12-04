@@ -448,6 +448,14 @@ func (m *MockProofArchive) storeProofs(proofs ...*AnnotatedProof) error {
 	return nil
 }
 
+// StoreProof inserts the given proof directly into the mock archive,
+// without performing any validation. It is for seeding FetchProof-only
+// test fixtures, independent of the Archiver interface's verified-import
+// contract.
+func (m *MockProofArchive) StoreProof(p *AnnotatedProof) error {
+	return m.storeProofs(p)
+}
+
 // ImportProofs will store the given proofs, without performing any validation.
 func (m *MockProofArchive) ImportProofs(_ context.Context, _ VerifierCtx,
 	_ bool, proofs ...*AnnotatedProof) error {
