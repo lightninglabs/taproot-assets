@@ -21,6 +21,11 @@
 
 # Bug Fixes
 
+- [Fix burns of grouped assets that share an anchor with other group
+  members](https://github.com/lightninglabs/taproot-assets/pull/2408). Preserve
+  the local group key descriptor when other assets are carried forward to
+  the new anchor.
+
 - [Force closes of asset channels with a plain BTC-only HTLC in flight are
   now resolved](https://github.com/lightninglabs/taproot-assets/pull/2401).
   Importing such a commitment transaction previously failed because no
