@@ -536,6 +536,21 @@ func createPassivePacket(passiveAsset *asset.Asset,
 	// sure we have all the required signing information.
 	inputAsset.ScriptKey = passiveAsset.ScriptKey
 
+	// A proof only carries the tweaked group public key. Restore the
+	// local descriptor so the passive input agrees with active inputs
+	// loaded from the wallet when reconstructing the anchor commitment.
+	proofGroup, walletGroup := inputAsset.GroupKey, passiveAsset.GroupKey
+	switch {
+	case (proofGroup == nil) != (walletGroup == nil):
+		return nil, errors.New("passive input group public key mismatch")
+	case proofGroup != nil:
+		if !proofGroup.GroupPubKey.IsEqual(&walletGroup.GroupPubKey) {
+			return nil, errors.New("passive input group public key mismatch")
+		}
+
+		proofGroup.RawKey = walletGroup.RawKey
+	}
+
 	err := tapsend.ValidateVPacketVersions(activePackets)
 	if err != nil {
 		return nil, err
