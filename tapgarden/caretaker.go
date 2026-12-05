@@ -141,10 +141,18 @@ type BatchCaretaker struct {
 //
 // TODO(roasbeef): rename to Cultivator?
 func NewBatchCaretaker(cfg *BatchCaretakerConfig) *BatchCaretaker {
+	// A resumed batch can skip the frozen state, which normally sets the
+	// index when the batch is first funded.
+	var anchorOutputIndex uint32
+	if cfg.Batch.GenesisPacket != nil {
+		anchorOutputIndex = cfg.Batch.GenesisPacket.AssetAnchorOutIdx
+	}
+
 	return &BatchCaretaker{
-		batchKey:  asset.ToSerialized(cfg.Batch.BatchKey.PubKey),
-		cfg:       cfg,
-		confEvent: make(chan *chainntnfs.TxConfirmation, 1),
+		batchKey:          asset.ToSerialized(cfg.Batch.BatchKey.PubKey),
+		cfg:               cfg,
+		confEvent:         make(chan *chainntnfs.TxConfirmation, 1),
+		anchorOutputIndex: anchorOutputIndex,
 		ContextGuard: &fn.ContextGuard{
 			DefaultTimeout: DefaultTimeout,
 			Quit:           make(chan struct{}),
