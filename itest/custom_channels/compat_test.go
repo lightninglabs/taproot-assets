@@ -85,8 +85,8 @@ func TestBackwardsCompatChannels(t *testing.T) {
 	}
 }
 
-// runCompatScenario runs the cooperative-close compat scenario against a single
-// historical version.
+// runCompatScenario runs the compat scenario against a single historical
+// version.
 func runCompatScenario(t *testing.T, version string) {
 	t.Helper()
 
@@ -167,13 +167,14 @@ func runWithCompatHarness(t *testing.T, scenario func(context.Context,
 
 // runBackwardsCompatLifecycle exercises the core lifecycle of an asset channel
 // between a node running a pinned historical binary (Charlie) and a node
-// running the current build (Dave). To cover both on-chain close paths
-// cross-version, it runs two cycles on the same node pair: the first funds a
-// channel, sends asset payments in both directions and cooperatively closes;
-// the second funds a fresh channel, sends payments and force closes, then
-// drives the resulting sweeps. Its purpose is to detect cross-version
-// regressions in the channel protocol, so it is deliberately a single lean
-// scenario rather than a re-run of the full custom channel test matrix.
+// running the current build (Dave). It funds a channel, sends asset payments in
+// both directions and force closes, then drives the resulting sweeps. The
+// channel is not closed cooperatively: Charlie has to signal RBF cooperative
+// close to connect to Dave at all (see oldReleaseLndArgs), and his release
+// cannot run that flow for an asset channel. Its purpose is to detect
+// cross-version regressions in the channel protocol, so it is deliberately a
+// single lean scenario rather than a re-run of the full custom channel test
+// matrix.
 func runBackwardsCompatLifecycle(ctx context.Context,
 	net *itest.IntegratedNetworkHarness, t *ccHarnessTest,
 	oldBinary, version string) {
@@ -189,7 +190,7 @@ func runBackwardsCompatLifecycle(ctx context.Context,
 		proof.UniverseRpcCourierType,
 		fmt.Sprintf(node.ListenerFormat, charliePort),
 	))
-	charlieLndArgs := append(slices.Clone(lndArgs), fmt.Sprintf(
+	charlieLndArgs := append(oldReleaseLndArgs(lndArgs), fmt.Sprintf(
 		"--rpclisten=127.0.0.1:%d", charliePort,
 	))
 
@@ -233,13 +234,9 @@ func runBackwardsCompatLifecycle(ctx context.Context,
 	t.Logf("Minted %d cents, syncing universes...", cents.Amount)
 	syncUniverses(t.t, charlie, dave)
 
-	// ----------------------------------------------------------------
-	// Cycle 1: fund -> bidirectional payments -> cooperative close.
-	// ----------------------------------------------------------------
-
 	// Charlie opens an asset channel to Dave, pushing a few sats so Dave
 	// has an initial balance on his side of the channel.
-	t.Logf("Opening asset channel Charlie -> Dave (coop close cycle)...")
+	t.Logf("Opening asset channel Charlie -> Dave...")
 	assetFundResp, err := asTapd(charlie).FundChannel(
 		ctx, &tchrpc.FundChannelRequest{
 			AssetAmount:        fundingAmount,
@@ -294,88 +291,15 @@ func runBackwardsCompatLifecycle(ctx context.Context,
 	}
 	logBalance(t.t, nodes, assetID, "after return payments")
 
-	// Expected channel asset balances after the four payments:
-	//   Charlie: fundingAmount - 2*forwardAmount + 2*backAmount = 40_000
-	//   Dave:                    2*forwardAmount - 2*backAmount = 10_000
-	const (
-		coopCharlieChan = fundingAmount - 2*forwardAmount + 2*backAmount
-		coopDaveChan    = 2*forwardAmount - 2*backAmount
-	)
-
-	// Cooperatively close the channel from Charlie. Dave holds both a sat
-	// and an asset balance, so the close tx carries outputs for both.
-	t.Logf("Cooperatively closing Charlie -> Dave channel...")
-	closeAssetChannelAndAssert(
-		t, net, charlie, dave, chanPoint, [][]byte{assetID}, nil,
-		charlie, assertDefaultCoOpCloseBalance(true, true),
-	)
-
-	// With the channel closed, the assets are back on-chain. Charlie keeps
-	// his minted remainder plus his channel share, and Dave keeps his
-	// channel share.
-	assertBalance(
-		t.t, charlie, ccItestAsset.Amount-fundingAmount+coopCharlieChan,
-		itest.WithAssetID(assetID),
-	)
-	assertBalance(
-		t.t, dave, coopDaveChan, itest.WithAssetID(assetID),
-	)
-
-	// ----------------------------------------------------------------
-	// Cycle 2: fund -> payments -> force close -> sweeps.
-	// ----------------------------------------------------------------
-	net.EnsureConnected(t.t, charlie, dave)
-
-	t.Logf("Opening asset channel Charlie -> Dave (force close cycle)...")
-	forceFundResp, err := asTapd(charlie).FundChannel(
-		ctx, &tchrpc.FundChannelRequest{
-			AssetAmount:        fundingAmount,
-			AssetId:            assetID,
-			PeerPubkey:         dave.PubKey[:],
-			FeeRateSatPerVbyte: 5,
-		},
-	)
-	require.NoError(t.t, err)
-	t.Logf("Funded channel: %v", forceFundResp)
-
-	mineBlocks(t, net, 6, 1)
-
-	// Dave already synced the asset genesis from Charlie in cycle 1, and
-	// the new channel's funding proof is delivered via the proof courier
-	// during funding, so no additional universe sync is needed here.
-	require.NoError(t.t, net.AssertNodeKnown(charlie, dave))
-	require.NoError(t.t, net.AssertNodeKnown(dave, charlie))
-	assertAssetChan(
-		t.t, charlie, dave, fundingAmount, []*taprpc.Asset{cents},
-	)
-
-	// Push a handful of asset keysends to Dave, carrying enough sats each
-	// time that Dave's commitment output stays above dust and is therefore
-	// worth sweeping after the force close.
-	const (
-		forceNumPayments = 5
-		forceKeySend     = 100
-		forceBtcAmt      = int64(5_000)
-	)
-	for range forceNumPayments {
-		sendAssetKeySendPayment(
-			t.t, charlie, dave, forceKeySend, assetID,
-			fn.Some(forceBtcAmt),
-		)
-	}
-	logBalance(t.t, nodes, assetID, "after force-close-cycle payments")
+	// Expected channel asset balance of Dave after the four payments:
+	//   2*forwardAmount - 2*backAmount = 10_000
+	const daveChan = 2*forwardAmount - 2*backAmount
 
 	// Force close from Charlie and confirm the commitment transaction.
+	// Dave holds both a sat and an asset balance, so the commitment
+	// carries an output for each peer.
 	t.Logf("Force closing Charlie -> Dave channel...")
-	forceChanPoint := &lnrpc.ChannelPoint{
-		OutputIndex: uint32(forceFundResp.OutputIndex),
-		FundingTxid: &lnrpc.ChannelPoint_FundingTxidStr{
-			FundingTxidStr: forceFundResp.Txid,
-		},
-	}
-	_, forceCloseTxid, err := net.CloseChannel(
-		charlie, forceChanPoint, true,
-	)
+	_, forceCloseTxid, err := net.CloseChannel(charlie, chanPoint, true)
 	require.NoError(t.t, err)
 
 	mineBlocks(t, net, 1, 1)
@@ -397,14 +321,11 @@ func runBackwardsCompatLifecycle(ctx context.Context,
 	require.NoError(t.t, err)
 	mineBlocks(t, net, 1, 0)
 
-	// Final on-chain asset balances across both cycles. Dave keeps his coop
-	// cycle share plus everything Charlie pushed to him this cycle; Charlie
-	// holds the rest of the minted supply.
-	const forceDaveGain = forceNumPayments * forceKeySend
-	daveFinal := uint64(coopDaveChan + forceDaveGain)
-	assertBalance(t.t, dave, daveFinal, itest.WithAssetID(assetID))
+	// With the sweeps confirmed, the assets are back on-chain. Dave keeps
+	// his channel share, and Charlie holds the rest of the minted supply.
+	assertBalance(t.t, dave, daveChan, itest.WithAssetID(assetID))
 	assertBalance(
-		t.t, charlie, ccItestAsset.Amount-daveFinal,
+		t.t, charlie, ccItestAsset.Amount-daveChan,
 		itest.WithAssetID(assetID),
 	)
 }
