@@ -111,7 +111,7 @@ func TestBtcHtlcForceCloseRestore(t *testing.T) {
 		// harness's default binary args, so the universe TLS skip
 		// flag is passed explicitly.
 		alice := net.NewNodeWithBinary(
-			"Alice", oldBinary, lndArgs, append(
+			"Alice", oldBinary, oldReleaseLndArgs(lndArgs), append(
 				slices.Clone(tapdArgs),
 				"--universe.tls.insecure",
 			),
