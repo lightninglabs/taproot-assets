@@ -89,6 +89,22 @@ type TaprootAssetChannelsClient interface {
 	//channel data themselves. All request fields behave the same way as they do
 	//for lnd's routerrpc.TrackPaymentV2 RPC method.
 	TrackPayment(ctx context.Context, in *TrackPaymentRequest, opts ...grpc.CallOption) (TaprootAssetChannels_TrackPaymentClient, error)
+	// litcli: `ln lookupinvoice`
+	//LookupInvoice is a wrapper around lnd's invoicesrpc.LookupInvoiceV2 method
+	//that returns a single invoice along with the decoded asset amounts that the
+	//invoice's HTLCs carry, so that callers don't need to parse the custom
+	//channel data themselves. All request fields behave the same way as they do
+	//for lnd's invoicesrpc.LookupInvoiceV2 RPC method. A NotFound error is
+	//returned if the invoice exists but does not involve any Taproot Asset.
+	LookupInvoice(ctx context.Context, in *LookupInvoiceRequest, opts ...grpc.CallOption) (*AssetInvoice, error)
+	// litcli: `ln lookuppayment`
+	//LookupPayment returns the current state of a single payment along with the
+	//decoded asset amounts that the payment's HTLCs carry, so that callers don't
+	//need to parse the custom channel data themselves. It is a unary
+	//alternative to TrackPayment, useful for payments that have already reached
+	//a final state. A NotFound error is returned if the payment exists but does
+	//not involve any Taproot Asset.
+	LookupPayment(ctx context.Context, in *LookupPaymentRequest, opts ...grpc.CallOption) (*AssetPayment, error)
 }
 
 type taprootAssetChannelsClient struct {
@@ -282,6 +298,24 @@ func (x *taprootAssetChannelsTrackPaymentClient) Recv() (*AssetPayment, error) {
 	return m, nil
 }
 
+func (c *taprootAssetChannelsClient) LookupInvoice(ctx context.Context, in *LookupInvoiceRequest, opts ...grpc.CallOption) (*AssetInvoice, error) {
+	out := new(AssetInvoice)
+	err := c.cc.Invoke(ctx, "/tapchannelrpc.TaprootAssetChannels/LookupInvoice", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *taprootAssetChannelsClient) LookupPayment(ctx context.Context, in *LookupPaymentRequest, opts ...grpc.CallOption) (*AssetPayment, error) {
+	out := new(AssetPayment)
+	err := c.cc.Invoke(ctx, "/tapchannelrpc.TaprootAssetChannels/LookupPayment", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // TaprootAssetChannelsServer is the server API for TaprootAssetChannels service.
 // All implementations must embed UnimplementedTaprootAssetChannelsServer
 // for forward compatibility
@@ -357,6 +391,22 @@ type TaprootAssetChannelsServer interface {
 	//channel data themselves. All request fields behave the same way as they do
 	//for lnd's routerrpc.TrackPaymentV2 RPC method.
 	TrackPayment(*TrackPaymentRequest, TaprootAssetChannels_TrackPaymentServer) error
+	// litcli: `ln lookupinvoice`
+	//LookupInvoice is a wrapper around lnd's invoicesrpc.LookupInvoiceV2 method
+	//that returns a single invoice along with the decoded asset amounts that the
+	//invoice's HTLCs carry, so that callers don't need to parse the custom
+	//channel data themselves. All request fields behave the same way as they do
+	//for lnd's invoicesrpc.LookupInvoiceV2 RPC method. A NotFound error is
+	//returned if the invoice exists but does not involve any Taproot Asset.
+	LookupInvoice(context.Context, *LookupInvoiceRequest) (*AssetInvoice, error)
+	// litcli: `ln lookuppayment`
+	//LookupPayment returns the current state of a single payment along with the
+	//decoded asset amounts that the payment's HTLCs carry, so that callers don't
+	//need to parse the custom channel data themselves. It is a unary
+	//alternative to TrackPayment, useful for payments that have already reached
+	//a final state. A NotFound error is returned if the payment exists but does
+	//not involve any Taproot Asset.
+	LookupPayment(context.Context, *LookupPaymentRequest) (*AssetPayment, error)
 	mustEmbedUnimplementedTaprootAssetChannelsServer()
 }
 
@@ -393,6 +443,12 @@ func (UnimplementedTaprootAssetChannelsServer) SubscribePayments(*SubscribePayme
 }
 func (UnimplementedTaprootAssetChannelsServer) TrackPayment(*TrackPaymentRequest, TaprootAssetChannels_TrackPaymentServer) error {
 	return status.Errorf(codes.Unimplemented, "method TrackPayment not implemented")
+}
+func (UnimplementedTaprootAssetChannelsServer) LookupInvoice(context.Context, *LookupInvoiceRequest) (*AssetInvoice, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method LookupInvoice not implemented")
+}
+func (UnimplementedTaprootAssetChannelsServer) LookupPayment(context.Context, *LookupPaymentRequest) (*AssetPayment, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method LookupPayment not implemented")
 }
 func (UnimplementedTaprootAssetChannelsServer) mustEmbedUnimplementedTaprootAssetChannelsServer() {}
 
@@ -599,6 +655,42 @@ func (x *taprootAssetChannelsTrackPaymentServer) Send(m *AssetPayment) error {
 	return x.ServerStream.SendMsg(m)
 }
 
+func _TaprootAssetChannels_LookupInvoice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LookupInvoiceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TaprootAssetChannelsServer).LookupInvoice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/tapchannelrpc.TaprootAssetChannels/LookupInvoice",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TaprootAssetChannelsServer).LookupInvoice(ctx, req.(*LookupInvoiceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TaprootAssetChannels_LookupPayment_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LookupPaymentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TaprootAssetChannelsServer).LookupPayment(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/tapchannelrpc.TaprootAssetChannels/LookupPayment",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TaprootAssetChannelsServer).LookupPayment(ctx, req.(*LookupPaymentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // TaprootAssetChannels_ServiceDesc is the grpc.ServiceDesc for TaprootAssetChannels service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -629,6 +721,14 @@ var TaprootAssetChannels_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListPayments",
 			Handler:    _TaprootAssetChannels_ListPayments_Handler,
+		},
+		{
+			MethodName: "LookupInvoice",
+			Handler:    _TaprootAssetChannels_LookupInvoice_Handler,
+		},
+		{
+			MethodName: "LookupPayment",
+			Handler:    _TaprootAssetChannels_LookupPayment_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
