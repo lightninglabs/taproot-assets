@@ -6,6 +6,7 @@ import (
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/taproot-assets/asset"
+	"github.com/lightninglabs/taproot-assets/mssmt"
 	"github.com/lightninglabs/taproot-assets/proof"
 	"github.com/lightninglabs/taproot-assets/tappsbt"
 )
@@ -13,10 +14,12 @@ import (
 // ValidateAnchoredPackets checks that the virtual packets exactly spend the
 // asset commitments of the anchor transaction's inputs and neither create nor
 // destroy asset units. purgedAssets holds, per anchor input, the un-spendable
-// assets of its commitment that the packets do not carry over.
+// assets of its commitment that the packets do not carry over. The split
+// trees of the packets must have one of the given branch versions.
 func ValidateAnchoredPackets(anchorPkt *psbt.Packet,
 	vPackets []*tappsbt.VPacket,
-	purgedAssets map[wire.OutPoint][]*asset.Asset) error {
+	purgedAssets map[wire.OutPoint][]*asset.Asset,
+	versions []mssmt.BranchVersion) error {
 
 	// At this point all the virtual packet inputs and outputs should fully
 	// match the BTC level anchor transaction. Version 0 assets should also
@@ -36,7 +39,8 @@ func ValidateAnchoredPackets(anchorPkt *psbt.Packet,
 	// make sure each split root asset is the one its split tree commits
 	// to. Otherwise a split root could be changed after signing, for
 	// example to point to another script key at the same amount.
-	if err := ValidateSplitRootLocators(vPackets); err != nil {
+	err = ValidateSplitRootLocators(versions, vPackets)
+	if err != nil {
 		return fmt.Errorf("error validating split roots: %w", err)
 	}
 

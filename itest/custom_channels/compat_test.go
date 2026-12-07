@@ -30,10 +30,11 @@ import (
 
 // compatVersions lists the historical release versions to test backward
 // compatibility against. Update this list before each release to include
-// the latest 2 minor versions. v0.8.0 is the earliest tagged release that
-// includes the cmd/tapd-integrated binary, so it is our initial baseline.
+// the latest 2 minor versions. v0.8.9 is the earliest release that supports
+// the split-tree-v1 feature, which the current build requires of its peers,
+// so it is our baseline.
 var compatVersions = []string{
-	"v0.8.0",
+	"v0.8.9",
 }
 
 // buildCompatBinary builds or retrieves a cached tapd-integrated binary for

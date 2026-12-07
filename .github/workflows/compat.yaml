@@ -55,7 +55,7 @@ jobs:
         with:
           path: ~/.tapd-compat-bins
           key: >-
-            compat-bins-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('itest/custom_channels/compat_test.go', 'itest/custom_channels/spender_upgrade_test.go') }}
+            compat-bins-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('itest/custom_channels/compat_test.go') }}
           restore-keys: >-
             compat-bins-${{ runner.os }}-${{ runner.arch }}-
 

@@ -3482,7 +3482,17 @@ func (r *RPCServer) validateInputAssets(ctx context.Context,
 		}
 	}
 
-	return tapsend.ValidateAnchoredPackets(btcPkt, vPackets, purgedAssets)
+	// The anchor transaction can't confirm before the next block, so its
+	// split trees must have the branch versions allowed there.
+	tip, err := r.cfg.ChainBridge.CurrentHeight(ctx)
+	if err != nil {
+		return fmt.Errorf("unable to fetch chain tip: %w", err)
+	}
+
+	return tapsend.ValidateAnchoredPackets(
+		btcPkt, vPackets, purgedAssets,
+		proof.SplitTreeVersionsAt(tip+1),
+	)
 }
 
 // PublishAndLogTransfer accepts a fully committed and signed anchor transaction

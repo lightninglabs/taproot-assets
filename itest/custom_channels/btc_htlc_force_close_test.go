@@ -20,14 +20,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// restoreCompatCommit is the pre-fix commit used by
-// TestBtcHtlcForceCloseRestore. A released version affected by issue 2393
-// cannot be used: those releases require the split-tree-v1 feature bit
-// from their channel peer, which the current build no longer advertises,
-// so an asset channel cannot be opened between them in either direction.
-// The pre-fix main commit negotiates channels with the current build
-// while still exhibiting the bug.
-const restoreCompatCommit = "5119b39c"
+// restoreCompatCommit is the pre-fix release used by
+// TestBtcHtlcForceCloseRestore. It is affected by issue 2393, and supports the
+// split-tree-v1 feature that the current build requires of its peers.
+const restoreCompatCommit = "v0.8.9"
 
 // testCustomChannelsBtcHtlcRemoteForceClose is a regression test for
 // https://github.com/lightninglabs/taproot-assets/issues/2393. Alice pays a
@@ -107,14 +103,9 @@ func TestBtcHtlcForceCloseRestore(t *testing.T) {
 		))
 
 		// Alice runs the pinned pre-fix binary, Bob runs the
-		// current build. Nodes on a custom binary do not get the
-		// harness's default binary args, so the universe TLS skip
-		// flag is passed explicitly.
+		// current build.
 		alice := net.NewNodeWithBinary(
-			"Alice", oldBinary, lndArgs, append(
-				slices.Clone(tapdArgs),
-				"--universe.tls.insecure",
-			),
+			"Alice", oldBinary, lndArgs, tapdArgs,
 		)
 		bob := net.NewNode("Bob", lndArgs, tapdArgs)
 
