@@ -11426,6 +11426,96 @@ func (r *RPCServer) TrackPayment(req *tchrpc.TrackPaymentRequest,
 	return r.forwardAssetPaymentUpdates(ctx, lndStream.Recv, stream.Send)
 }
 
+// LookupInvoice is a wrapper around lnd's invoicesrpc.LookupInvoiceV2 method
+// that returns a single invoice along with the decoded asset amounts that the
+// invoice's HTLCs carry. A NotFound error is returned if the invoice exists but
+// does not involve any Taproot Asset.
+func (r *RPCServer) LookupInvoice(ctx context.Context,
+	req *tchrpc.LookupInvoiceRequest) (*tchrpc.AssetInvoice, error) {
+
+	lndReq := req.GetRequest()
+	if lndReq == nil {
+		return nil, status.Error(codes.InvalidArgument,
+			"lookup request must be set")
+	}
+
+	rpcCtx, _, invoicesClient := r.cfg.Lnd.Invoices.RawClientWithMacAuth(
+		ctx,
+	)
+	invoice, err := invoicesClient.LookupInvoiceV2(rpcCtx, lndReq)
+	if err != nil {
+		return nil, fmt.Errorf("error looking up invoice: %w", err)
+	}
+
+	lookup := newAssetGroupLookup(ctx, r.cfg.AddrBook)
+	assetInvoice, isAsset, err := marshalAssetInvoice(
+		invoice, lookup, r.cfg.AuxInvoiceManager,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("error decoding asset amounts from "+
+			"invoice %x: %w", invoice.GetRHash(), err)
+	}
+	if !isAsset {
+		return nil, status.Errorf(codes.NotFound, "invoice %x does "+
+			"not involve any assets", invoice.GetRHash())
+	}
+
+	return assetInvoice, nil
+}
+
+// LookupPayment returns the current state of a single payment along with the
+// decoded asset amounts that the payment's HTLCs carry. It uses lnd's
+// routerrpc.TrackPaymentV2 method under the hood and only reads the first
+// update, which reflects the payment's current state. A NotFound error is
+// returned if the payment exists but does not involve any Taproot Asset.
+func (r *RPCServer) LookupPayment(ctx context.Context,
+	req *tchrpc.LookupPaymentRequest) (*tchrpc.AssetPayment, error) {
+
+	if len(req.PaymentHash) != lntypes.HashSize {
+		return nil, status.Errorf(codes.InvalidArgument, "payment "+
+			"hash must be %d bytes, got %d", lntypes.HashSize,
+			len(req.PaymentHash))
+	}
+
+	// We cancel the tracking stream once we've read the first update, as
+	// we're only interested in the payment's current state.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	rpcCtx, _, routerClient := r.cfg.Lnd.Router.RawClientWithMacAuth(ctx)
+	lndStream, err := routerClient.TrackPaymentV2(
+		rpcCtx, &routerrpc.TrackPaymentRequest{
+			PaymentHash: req.PaymentHash,
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("error looking up payment: %w", err)
+	}
+
+	payment, err := lndStream.Recv()
+	switch {
+	case errors.Is(err, io.EOF):
+		return nil, status.Errorf(codes.NotFound, "no update received "+
+			"for payment %x", req.PaymentHash)
+
+	case err != nil:
+		return nil, fmt.Errorf("error looking up payment: %w", err)
+	}
+
+	lookup := newAssetGroupLookup(ctx, r.cfg.AddrBook)
+	assetPayment, isAsset, err := marshalAssetPayment(payment, lookup)
+	if err != nil {
+		return nil, fmt.Errorf("error decoding asset amounts from "+
+			"payment %s: %w", payment.GetPaymentHash(), err)
+	}
+	if !isAsset {
+		return nil, status.Errorf(codes.NotFound, "payment %x does "+
+			"not involve any assets", req.PaymentHash)
+	}
+
+	return assetPayment, nil
+}
+
 // forwardAssetPaymentUpdates receives lnd payment updates, filters out
 // non-asset payments, and forwards asset payments to the caller.
 func (r *RPCServer) forwardAssetPaymentUpdates(ctx context.Context,
