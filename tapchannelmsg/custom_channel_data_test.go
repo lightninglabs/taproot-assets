@@ -14,7 +14,10 @@ import (
 	"github.com/lightninglabs/taproot-assets/internal/test"
 	"github.com/lightninglabs/taproot-assets/rfqmsg"
 	"github.com/lightningnetwork/lnd/input"
+	"github.com/lightningnetwork/lnd/lnrpc"
 	"github.com/lightningnetwork/lnd/lnwallet"
+	"github.com/lightningnetwork/lnd/lnwire"
+	"github.com/lightningnetwork/lnd/record"
 	"github.com/stretchr/testify/require"
 )
 
@@ -364,4 +367,108 @@ func TestHtlcCustomData(t *testing.T) {
   ]
 }`
 	require.Equal(t, expected, formattedJSON.String())
+}
+
+// TestParseInvoiceHtlcCustomData tests that an invoice HTLC whose custom data
+// can't be decoded as an asset HTLC doesn't fail the parsing of the whole
+// invoice.
+func TestParseInvoiceHtlcCustomData(t *testing.T) {
+	var (
+		amountType rfqmsg.HtlcAmountRecordType
+		rfqIDType  rfqmsg.HtlcRfqIDType
+	)
+
+	// serialize encodes custom records the same way lnd does for the
+	// custom channel data of an invoice HTLC.
+	serialize := func(records lnwire.CustomRecords) []byte {
+		blob, err := records.Serialize()
+		require.NoError(t, err)
+
+		return blob
+	}
+
+	assetHtlc := rfqmsg.NewHtlc([]*rfqmsg.AssetBalance{
+		rfqmsg.NewAssetBalance([32]byte{1}, 1000),
+	}, fn.None[rfqmsg.ID](), fn.None[[]rfqmsg.ID]())
+	assetBlob := assetHtlc.Bytes()
+
+	assetJSON, err := jsonFormatHtlcCustomData(assetBlob)
+	require.NoError(t, err)
+
+	// A keysend payment carries a custom record that isn't one of ours.
+	keySendBlob := serialize(lnwire.CustomRecords{
+		record.KeySendType: bytes.Repeat([]byte{1}, 32),
+	})
+	keySendJSON, err := jsonFormatHtlcCustomData(keySendBlob)
+	require.NoError(t, err)
+
+	testCases := []struct {
+		name    string
+		records lnwire.CustomRecords
+	}{{
+		name: "too many balances",
+		records: lnwire.CustomRecords{
+			uint64(amountType.TypeVal()): {0xfd, 0x08, 0x01},
+		},
+	}, {
+		name: "truncated balance list",
+		records: lnwire.CustomRecords{
+			uint64(amountType.TypeVal()): []byte("hello"),
+		},
+	}, {
+		name: "empty balance list record",
+		records: lnwire.CustomRecords{
+			uint64(amountType.TypeVal()): {},
+		},
+	}, {
+		name: "short rfq id",
+		records: lnwire.CustomRecords{
+			uint64(rfqIDType.TypeVal()): {0x01},
+		},
+	}, {
+		name: "valid balances with short rfq id",
+		records: lnwire.CustomRecords{
+			uint64(amountType.TypeVal()): {0x00},
+			uint64(rfqIDType.TypeVal()):  {0x01},
+		},
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			badBlob := serialize(tc.records)
+
+			// Make sure the blob is in fact one we can't decode.
+			_, err := jsonFormatHtlcCustomData(badBlob)
+			require.Error(t, err)
+
+			// The bad HTLC sits between HTLCs that must still be
+			// formatted.
+			invoice := &lnrpc.Invoice{
+				Htlcs: []*lnrpc.InvoiceHTLC{{
+					CustomChannelData: assetBlob,
+				}, {
+					CustomChannelData: badBlob,
+				}, {
+					CustomChannelData: nil,
+				}, {
+					CustomChannelData: keySendBlob,
+				}, {
+					CustomChannelData: badBlob,
+				}, {
+					CustomChannelData: assetBlob,
+				}},
+			}
+			require.NoError(t, ParseCustomChannelData(invoice))
+
+			htlcs := invoice.Htlcs
+			require.Equal(t, assetJSON, htlcs[0].CustomChannelData)
+			require.Empty(t, htlcs[1].CustomChannelData)
+			require.Empty(t, htlcs[2].CustomChannelData)
+			require.Equal(
+				t, keySendJSON, htlcs[3].CustomChannelData,
+			)
+			require.Empty(t, htlcs[4].CustomChannelData)
+			require.Equal(t, assetJSON, htlcs[5].CustomChannelData)
+		})
+	}
 }

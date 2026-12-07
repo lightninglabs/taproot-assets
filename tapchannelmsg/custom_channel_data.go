@@ -582,11 +582,20 @@ func ParseCustomChannelData(msg proto.Message) error {
 		for idx := range m.Htlcs {
 			htlc := m.Htlcs[idx]
 
+			// The blob of an invoice HTLC encodes all of its custom
+			// records, including the ones the payer picked for the
+			// onion payload. A payer can therefore use one of our
+			// record types with a value that isn't a valid asset
+			// HTLC record. That must not fail the whole RPC, so we
+			// clear the blob of that HTLC instead. The raw records
+			// remain available in the HTLC's custom records field.
 			customData, err := jsonFormatHtlcCustomData(
 				htlc.CustomChannelData,
 			)
 			if err != nil {
-				return err
+				htlc.CustomChannelData = nil
+
+				continue
 			}
 
 			htlc.CustomChannelData = customData

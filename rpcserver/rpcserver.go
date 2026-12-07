@@ -11542,11 +11542,19 @@ func assetAmountsFromInvoice(invoice *lnrpc.Invoice) (map[asset.ID]uint64, bool,
 		// We read the raw wire custom records of the HTLC (unlike
 		// the custom_channel_data field, these are never rewritten
 		// into JSON by lnd's aux data parser).
+		//
+		// These records include the ones the payer picked for the
+		// onion payload, so a payer can use one of our record types
+		// with a value that isn't a valid asset HTLC record. Such an
+		// HTLC carries no assets and must not fail the whole listing.
 		balances, err := assetBalancesFromCustomRecords(
 			htlc.CustomRecords,
 		)
 		if err != nil {
-			return nil, false, err
+			rpcsLog.Debugf("Ignoring custom records of HTLC %d in "+
+				"invoice %x: %v", idx, invoice.RHash, err)
+
+			continue
 		}
 
 		if balances == nil {
