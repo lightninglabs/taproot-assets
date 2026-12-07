@@ -71,7 +71,10 @@ func TestNegotiatedChanCfgFeature(t *testing.T) {
 
 	// A peer that doesn't know the feature at all must still pass our
 	// required bits check while the feature is optional.
-	peer := lnwire.NewRawFeatureVector(NoOpHTLCsOptional, STXOOptional)
+	peer := lnwire.NewRawFeatureVector(
+		NoOpHTLCsOptional, STXOOptional, STXOSpenderOptional,
+		SplitTreeV1Optional,
+	)
 	require.NoError(t, checkRequiredBits(getLocalFeatureVec(), peer))
 
 	// Once we require it, such a peer is rejected at init.
@@ -93,7 +96,10 @@ func TestRbfCoopCloseFeature(t *testing.T) {
 
 	// A peer that doesn't know the feature still passes our required
 	// bits check, it just won't use the RBF flow for asset channels.
-	peer := lnwire.NewRawFeatureVector(NoOpHTLCsOptional, STXOOptional)
+	peer := lnwire.NewRawFeatureVector(
+		NoOpHTLCsOptional, STXOOptional, STXOSpenderOptional,
+		SplitTreeV1Optional,
+	)
 	require.NoError(t, checkRequiredBits(getLocalFeatureVec(), peer))
 
 	negotiator := NewAuxChannelNegotiator()
@@ -133,4 +139,90 @@ func initRecordsFor(features *lnwire.RawFeatureVector) (lnwire.CustomRecords,
 	tlvMap[AuxFeatureBitsTLV] = buf.Bytes()
 
 	return lnwire.NewCustomRecords(tlvMap)
+}
+
+// TestRequiredFeatures tests that the negotiator advertises the stxo-proofs,
+// stxo-spender and split-tree-v1 features as required, and rejects a peer that
+// doesn't support all of them.
+func TestRequiredFeatures(t *testing.T) {
+	t.Parallel()
+
+	negotiator := NewAuxChannelNegotiator()
+
+	records, err := negotiator.GetInitRecords(route.Vertex{})
+	require.NoError(t, err)
+
+	local := lnwire.NewRawFeatureVector()
+	err = local.Decode(bytes.NewReader(records[uint64(AuxFeatureBitsTLV)]))
+	require.NoError(t, err)
+	require.True(t, local.IsSet(STXORequired))
+	require.True(t, local.IsSet(STXOSpenderRequired))
+	require.False(t, local.IsSet(STXOOptional))
+	require.False(t, local.IsSet(STXOSpenderOptional))
+	require.True(t, local.IsSet(SplitTreeV1Required))
+	require.False(t, local.IsSet(SplitTreeV1Optional))
+
+	testCases := []struct {
+		name  string
+		bits  []lnwire.FeatureBit
+		valid bool
+	}{{
+		name: "no stxo features",
+		bits: []lnwire.FeatureBit{
+			NoOpHTLCsOptional, SplitTreeV1Optional,
+		},
+	}, {
+		name: "stxo-proofs only",
+		bits: []lnwire.FeatureBit{
+			NoOpHTLCsOptional, STXOOptional, SplitTreeV1Optional,
+		},
+	}, {
+		name: "stxo-spender only",
+		bits: []lnwire.FeatureBit{
+			NoOpHTLCsOptional, STXOSpenderOptional,
+			SplitTreeV1Optional,
+		},
+	}, {
+		name: "no split-tree-v1",
+		bits: []lnwire.FeatureBit{
+			NoOpHTLCsOptional, STXOOptional, STXOSpenderOptional,
+		},
+	}, {
+		name: "optional features",
+		bits: []lnwire.FeatureBit{
+			NoOpHTLCsOptional, STXOOptional, STXOSpenderOptional,
+			SplitTreeV1Optional,
+		},
+		valid: true,
+	}, {
+		name: "required features",
+		bits: []lnwire.FeatureBit{
+			NoOpHTLCsOptional, STXORequired, STXOSpenderRequired,
+			SplitTreeV1Required,
+		},
+		valid: true,
+	}}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			err := lnwire.NewRawFeatureVector(tc.bits...).Encode(
+				&buf,
+			)
+			require.NoError(t, err)
+
+			err = negotiator.ProcessInitRecords(
+				route.Vertex{0x01}, lnwire.CustomRecords{
+					uint64(AuxFeatureBitsTLV): buf.Bytes(),
+				},
+			)
+			if !tc.valid {
+				require.ErrorContains(
+					t, err, "does not support required",
+				)
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
 }

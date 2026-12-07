@@ -20,10 +20,15 @@ func TestChannelAcceptorSplitTreeV1(t *testing.T) {
 
 	negotiator := tapfeatures.NewAuxChannelNegotiator()
 	v0Peer, v1Peer := route.Vertex{0x01}, route.Vertex{0x02}
-	v0Bits := lnwire.NewRawFeatureVector(tapfeatures.STXOOptional)
-	v1Bits := lnwire.NewRawFeatureVector(tapfeatures.SplitTreeV1Optional)
+	v1Bits := lnwire.NewRawFeatureVector(
+		tapfeatures.STXOOptional, tapfeatures.STXOSpenderOptional,
+		tapfeatures.SplitTreeV1Optional,
+	)
+
+	// The init message of v0Peer carries no aux feature record, so the
+	// negotiator holds no features for it.
 	require.NoError(t, negotiator.ProcessInitRecords(
-		v0Peer, auxInitRecords(t, v0Bits),
+		v0Peer, lnwire.CustomRecords{},
 	))
 	require.NoError(t, negotiator.ProcessInitRecords(
 		v1Peer, auxInitRecords(t, v1Bits),
