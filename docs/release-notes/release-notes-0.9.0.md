@@ -457,6 +457,19 @@
   to its group universe, and refuses a key without an asset ID that
   matches several leaves.
 
+* [PR#2403](https://github.com/lightninglabs/taproot-assets/pull/2403)
+  makes `PublishAndLogTransfer` safe to retry. Submissions are serialized
+  per anchor txid and replays look up the recorded transfer before
+  revalidating or re-signing inputs that may already be spent. The chain
+  porter now records a durable `broadcast_at` timestamp upon publication,
+  periodically retries unbroadcast pending transfers with per-transfer
+  exponential backoff without waiting for a restart, and continues to
+  republish unconfirmed pending anchors on daemon startup. Replays
+  guarantee that live self-published anchors are broadcast, honor the
+  original transfer's `skip_anchor_tx_broadcast` setting and metadata, and
+  return an error for transfers abandoned or superseded by the re-org
+  watcher.
+
 ## tapcli Updates
 
 ## Config Changes
@@ -607,6 +620,14 @@
   WAL-mode database, and updates the PostgreSQL driver to v5.11.0,
   bringing in its security hardening and correctness fixes. No migration
   or operator action is required.
+
+* [PR#2403](https://github.com/lightninglabs/taproot-assets/pull/2403)
+  adds database migration 76, a nullable `broadcast_at` column on
+  `asset_transfers` recording the first time a transfer's anchor
+  transaction was published to the network. Existing rows default to
+  `NULL`; already-confirmed transfers are never re-broadcast, and any
+  pending self-published transfer is idempotently re-broadcast and stamped
+  on the next pass. No backfill or operator action is required.
 
 ## Code Health
 
