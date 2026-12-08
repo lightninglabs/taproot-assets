@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/btcutil/v2"
+	"github.com/btcsuite/btcd/chainhash/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/taproot-assets/address"
 	"github.com/lightninglabs/taproot-assets/asset"
@@ -251,28 +252,49 @@ type PendingParcel struct {
 	*parcelKit
 
 	outboundPkg *OutboundParcel
+
+	// republishOnResume controls whether SendStateBroadcast should
+	// republish an unconfirmed anchor transaction even if broadcast_at is
+	// already recorded (used when resuming pending parcels on daemon
+	// startup).
+	republishOnResume bool
 }
 
-// NewPendingParcel creates a new PendingParcel.
+// NewPendingParcel creates a new PendingParcel for startup resumption.
 func NewPendingParcel(outboundPkg *OutboundParcel) *PendingParcel {
 	return &PendingParcel{
 		parcelKit: &parcelKit{
 			respChan: make(chan *OutboundParcel, 1),
 			errChan:  make(chan error, 1),
 		},
-		outboundPkg: outboundPkg,
+		outboundPkg:       outboundPkg,
+		republishOnResume: true,
+	}
+}
+
+// newDriverParcel creates a PendingParcel for starting a confirmation and
+// proof-delivery driver after broadcast has already been ensured in-process.
+func newDriverParcel(outboundPkg *OutboundParcel) *PendingParcel {
+	return &PendingParcel{
+		parcelKit: &parcelKit{
+			respChan: make(chan *OutboundParcel, 1),
+			errChan:  make(chan error, 1),
+		},
+		outboundPkg:       outboundPkg,
+		republishOnResume: false,
 	}
 }
 
 // pkg returns the send package that should be delivered.
 func (p *PendingParcel) pkg() *sendPackage {
-	// A pending parcel has already had its transfer transaction broadcast.
-	// We set the send package state such that the send process will
-	// rebroadcast and then wait for the transfer to confirm.
+	// A pending parcel has already been persisted to disk. We enter at
+	// SendStateBroadcast so startup resumption can rebroadcast unconfirmed
+	// anchors and then wait for confirmation.
 	return &sendPackage{
-		OutboundPkg: p.outboundPkg,
-		SendState:   SendStateBroadcast,
-		Label:       p.outboundPkg.Label,
+		OutboundPkg:       p.outboundPkg,
+		SendState:         SendStateBroadcast,
+		Label:             p.outboundPkg.Label,
+		RepublishOnResume: p.republishOnResume,
 	}
 }
 
@@ -613,6 +635,16 @@ type sendPackage struct {
 	// OutboundPkg is the on-disk level information that tracks the pending
 	// transfer.
 	OutboundPkg *OutboundParcel
+
+	// trackedTxHash records the anchor txid registered in
+	// ChainPorter.activeParcels for this driver goroutine so it is always
+	// untracked when advanceState exits.
+	trackedTxHash fn.Option[chainhash.Hash]
+
+	// RepublishOnResume instructs SendStateBroadcast to republish an
+	// unconfirmed anchor even if broadcast_at is already set (used on
+	// startup resumption).
+	RepublishOnResume bool
 
 	// FinalProofs is the set of final full proof chain files that are going
 	// to be stored on disk, one for each output in the outbound parcel,
