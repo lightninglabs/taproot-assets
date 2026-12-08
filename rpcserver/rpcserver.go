@@ -77,6 +77,7 @@ import (
 	"github.com/lightningnetwork/lnd/lntypes"
 	"github.com/lightningnetwork/lnd/lnwallet/chainfee"
 	"github.com/lightningnetwork/lnd/lnwire"
+	"github.com/lightningnetwork/lnd/multimutex"
 	"github.com/lightningnetwork/lnd/record"
 	"github.com/lightningnetwork/lnd/routing/route"
 	"github.com/lightningnetwork/lnd/signal"
@@ -215,6 +216,11 @@ type RPCServer struct {
 
 	proofQueryRateLimiter *rate.Limiter
 
+	// publishMtx serializes PublishAndLogTransfer calls per anchor txid so
+	// concurrent first submissions cannot race past the existing-transfer
+	// lookup and start competing sends with differing options.
+	publishMtx *multimutex.Mutex[chainhash.Hash]
+
 	// ready is an atomic flag that is set to 1 once Start has finished
 	// wiring up the server's dependencies (config, rate limiter, etc.). It
 	// gates the Universe RPC surface so that calls arriving before the
@@ -229,7 +235,8 @@ type RPCServer struct {
 // NewRPCServer creates a new RPC sever.
 func NewRPCServer() *RPCServer {
 	return &RPCServer{
-		quit: make(chan struct{}),
+		publishMtx: multimutex.NewMutex[chainhash.Hash](),
+		quit:       make(chan struct{}),
 	}
 }
 
@@ -3512,6 +3519,55 @@ func (r *RPCServer) PublishAndLogTransfer(ctx context.Context,
 		return nil, fmt.Errorf("error decoding packet: %w", err)
 	}
 
+	anchorTxid, finalTx, err := anchorTxHashFromPsbt(
+		pkt, req.SignAnchorInputs,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// Serialize submissions per anchor txid so an overlapping retry waits
+	// for the first submission and replays its recorded transfer rather
+	// than starting a second send with its own request options.
+	if r.publishMtx != nil {
+		r.publishMtx.Lock(anchorTxid)
+		defer r.publishMtx.Unlock(anchorTxid)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// If a transfer for this anchor txid is already recorded, replay it
+	// before revalidating inputs that may already be spent. EnsureBroadcast
+	// guarantees that a live, self-published transfer is broadcast before
+	// returning success, and returns an error if the transfer has been
+	// abandoned or superseded.
+	parcels, err := r.cfg.ChainPorter.QueryParcels(
+		ctx, fn.Some(anchorTxid), false,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("error querying transfer: %w", err)
+	}
+	if len(parcels) > 0 {
+		recorded := parcels[0]
+		err := r.cfg.ChainPorter.EnsureBroadcast(ctx, recorded)
+		if err != nil {
+			return nil, fmt.Errorf("error ensuring transfer "+
+				"broadcast: %w", err)
+		}
+
+		resolver := newTransferAssetInfoResolver(ctx, r.cfg.TapAddrBook)
+		parcel, err := marshalOutboundParcel(recorded, resolver)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling outbound "+
+				"parcel: %w", err)
+		}
+
+		return &taprpc.SendAssetResponse{
+			Transfer: parcel,
+		}, nil
+	}
+
 	activePackets, err := decodeVirtualPackets(req.VirtualPsbts)
 	if err != nil {
 		return nil, fmt.Errorf("error decoding active packets: %w", err)
@@ -3554,10 +3610,12 @@ func (r *RPCServer) PublishAndLogTransfer(ctx context.Context,
 
 	// The BTC level transaction must be fully complete, and we must be able
 	// to extract the final transaction from it.
-	finalTx, err := psbt.Extract(pkt)
-	if err != nil {
-		return nil, fmt.Errorf("error extracting final anchor "+
-			"transaction: %w", err)
+	if finalTx == nil {
+		finalTx, err = psbt.Extract(pkt)
+		if err != nil {
+			return nil, fmt.Errorf("error extracting final anchor "+
+				"transaction: %w", err)
+		}
 	}
 
 	anchorTx := &tapsend.AnchorTransaction{
@@ -3582,9 +3640,7 @@ func (r *RPCServer) PublishAndLogTransfer(ctx context.Context,
 		anchorTx.FundedPsbt.LockedUTXOs[idx] = op
 	}
 
-	parcelLabel := fmt.Sprintf(
-		"pubandlog-%s", anchorTx.FinalTx.TxHash().String(),
-	)
+	parcelLabel := fmt.Sprintf("pubandlog-%s", anchorTxid.String())
 	if req.Label != "" {
 		parcelLabel = req.Label
 	}
@@ -3621,6 +3677,41 @@ func (r *RPCServer) PublishAndLogTransfer(ctx context.Context,
 	return &taprpc.SendAssetResponse{
 		Transfer: parcel,
 	}, nil
+}
+
+// anchorTxHashFromPsbt derives the anchor transaction ID for a
+// PublishAndLogTransfer request before any input validation or signing. When
+// signAnchorInputs is false, the PSBT must already be complete and the
+// extracted final transaction is returned directly. When signAnchorInputs is
+// true, owned Taproot anchor inputs may still lack witness data; because
+// Taproot witnesses do not change the txid, copying UnsignedTx and applying
+// any already-finalized scriptSigs yields the exact final txid.
+func anchorTxHashFromPsbt(pkt *psbt.Packet,
+	signAnchorInputs bool) (chainhash.Hash, *wire.MsgTx, error) {
+
+	if !signAnchorInputs {
+		finalTx, err := psbt.Extract(pkt)
+		if err != nil {
+			return chainhash.Hash{}, nil, fmt.Errorf("error "+
+				"extracting final anchor transaction: %w", err)
+		}
+
+		return finalTx.TxHash(), finalTx, nil
+	}
+
+	if pkt.UnsignedTx == nil {
+		return chainhash.Hash{}, nil, fmt.Errorf("anchor PSBT has no " +
+			"unsigned transaction")
+	}
+
+	txCopy := pkt.UnsignedTx.Copy()
+	for idx, in := range pkt.Inputs {
+		if idx < len(txCopy.TxIn) && len(in.FinalScriptSig) > 0 {
+			txCopy.TxIn[idx].SignatureScript = in.FinalScriptSig
+		}
+	}
+
+	return txCopy.TxHash(), nil, nil
 }
 
 // unmarshalInputProofFiles decodes caller-supplied input proof files and keys
