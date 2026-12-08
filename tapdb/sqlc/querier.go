@@ -284,6 +284,12 @@ type Querier interface {
 	FetchTapscriptTree(ctx context.Context, rootHash []byte) ([]FetchTapscriptTreeRow, error)
 	FetchTransferInputs(ctx context.Context, transferID int64) ([]FetchTransferInputsRow, error)
 	FetchTransferOutputs(ctx context.Context, transferID int64) ([]FetchTransferOutputsRow, error)
+	// Fetch a transfer's broadcast and confirmation state by anchor txid.
+	FetchTransferStateByAnchorTxid(ctx context.Context, anchorTxid []byte) (FetchTransferStateByAnchorTxidRow, error)
+	// Fetch the broadcast and lifecycle flags for a single transfer row. Kept
+	// separate from QueryAssetTransfers because programmatic migrations run
+	// QueryAssetTransfers against historical schemas that predate these columns.
+	FetchTransferStateByID(ctx context.Context, transferID int64) (FetchTransferStateByIDRow, error)
 	FetchUnindexedAssetProofs(ctx context.Context, arg FetchUnindexedAssetProofsParams) ([]FetchUnindexedAssetProofsRow, error)
 	// Note on hash construction: mssmt_nodes.hash_key on a compacted leaf
 	// commits to the subtree root at that leaf's tree height, which
@@ -489,6 +495,10 @@ type Querier interface {
 	// Leaves are returned in the order they were stored.
 	QuerySupplyLeavesByHeight(ctx context.Context, arg QuerySupplyLeavesByHeightParams) ([]QuerySupplyLeavesByHeightRow, error)
 	QuerySupplyUpdateEvents(ctx context.Context, transitionID sql.NullInt64) ([]QuerySupplyUpdateEventsRow, error)
+	// Return anchor txids for pending, self-published transfers whose anchor
+	// transaction has not yet been broadcast and has neither confirmed nor been
+	// superseded or abandoned.
+	QueryUnbroadcastPendingTransferTxids(ctx context.Context) ([][]byte, error)
 	// TODO(roasbeef): use the universe id instead for the grouping? so namespace
 	// root, simplifies queries
 	QueryUniverseAssetStats(ctx context.Context, arg QueryUniverseAssetStatsParams) ([]QueryUniverseAssetStatsRow, error)
@@ -546,6 +556,10 @@ type Querier interface {
 	// Used by the programmatic migration that backfills pre-existing
 	// rows after column 000062 is added.
 	SetSupplyUpdateEventKey(ctx context.Context, arg SetSupplyUpdateEventKeyParams) error
+	// Durably record the first time a transfer's anchor transaction was
+	// successfully published to the network. COALESCE preserves the original
+	// timestamp if the broadcast step is ever repeated.
+	SetTransferBroadcastAt(ctx context.Context, arg SetTransferBroadcastAtParams) error
 	SetTransferOutputProofDeliveryStatus(ctx context.Context, arg SetTransferOutputProofDeliveryStatusParams) error
 	// Mark all unconfirmed transfers that spend the given anchor point as
 	// superseded, except for the given (just confirmed) transfer. Once a

@@ -425,6 +425,66 @@ func (q *Queries) FetchTransferOutputs(ctx context.Context, transferID int64) ([
 	return items, nil
 }
 
+const FetchTransferStateByAnchorTxid = `-- name: FetchTransferStateByAnchorTxid :one
+SELECT transfers.id,
+       transfers.broadcast_at,
+       transfers.superseded,
+       transfers.abandoned,
+       transfers.skip_anchor_tx_broadcast,
+       txns.block_hash
+FROM asset_transfers transfers
+JOIN chain_txns txns
+  ON txns.txn_id = transfers.anchor_txn_id
+WHERE txns.txid = $1
+LIMIT 1
+`
+
+type FetchTransferStateByAnchorTxidRow struct {
+	ID                    int64
+	BroadcastAt           sql.NullInt64
+	Superseded            bool
+	Abandoned             bool
+	SkipAnchorTxBroadcast bool
+	BlockHash             []byte
+}
+
+// Fetch a transfer's broadcast and confirmation state by anchor txid.
+func (q *Queries) FetchTransferStateByAnchorTxid(ctx context.Context, anchorTxid []byte) (FetchTransferStateByAnchorTxidRow, error) {
+	row := q.db.QueryRowContext(ctx, FetchTransferStateByAnchorTxid, anchorTxid)
+	var i FetchTransferStateByAnchorTxidRow
+	err := row.Scan(
+		&i.ID,
+		&i.BroadcastAt,
+		&i.Superseded,
+		&i.Abandoned,
+		&i.SkipAnchorTxBroadcast,
+		&i.BlockHash,
+	)
+	return i, err
+}
+
+const FetchTransferStateByID = `-- name: FetchTransferStateByID :one
+SELECT broadcast_at, superseded, abandoned
+FROM asset_transfers
+WHERE id = $1
+`
+
+type FetchTransferStateByIDRow struct {
+	BroadcastAt sql.NullInt64
+	Superseded  bool
+	Abandoned   bool
+}
+
+// Fetch the broadcast and lifecycle flags for a single transfer row. Kept
+// separate from QueryAssetTransfers because programmatic migrations run
+// QueryAssetTransfers against historical schemas that predate these columns.
+func (q *Queries) FetchTransferStateByID(ctx context.Context, transferID int64) (FetchTransferStateByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, FetchTransferStateByID, transferID)
+	var i FetchTransferStateByIDRow
+	err := row.Scan(&i.BroadcastAt, &i.Superseded, &i.Abandoned)
+	return i, err
+}
+
 const InsertAssetTransfer = `-- name: InsertAssetTransfer :one
 WITH target_txn(txn_id) AS (
     SELECT txn_id
@@ -976,6 +1036,45 @@ func (q *Queries) QuerySupersededTransferIDs(ctx context.Context) ([]int64, erro
 	return items, nil
 }
 
+const QueryUnbroadcastPendingTransferTxids = `-- name: QueryUnbroadcastPendingTransferTxids :many
+SELECT txns.txid
+FROM asset_transfers transfers
+JOIN chain_txns txns
+  ON txns.txn_id = transfers.anchor_txn_id
+WHERE transfers.broadcast_at IS NULL
+  AND transfers.skip_anchor_tx_broadcast = false
+  AND transfers.superseded = false
+  AND transfers.abandoned = false
+  AND txns.block_hash IS NULL
+ORDER BY transfers.transfer_time_unix
+`
+
+// Return anchor txids for pending, self-published transfers whose anchor
+// transaction has not yet been broadcast and has neither confirmed nor been
+// superseded or abandoned.
+func (q *Queries) QueryUnbroadcastPendingTransferTxids(ctx context.Context) ([][]byte, error) {
+	rows, err := q.db.QueryContext(ctx, QueryUnbroadcastPendingTransferTxids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var txid []byte
+		if err := rows.Scan(&txid); err != nil {
+			return nil, err
+		}
+		items = append(items, txid)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ReAnchorPassiveAssets = `-- name: ReAnchorPassiveAssets :exec
 UPDATE assets
 SET anchor_utxo_id = $1,
@@ -1028,6 +1127,27 @@ func (q *Queries) RestoreAssetSpendTemplate(ctx context.Context, arg RestoreAsse
 		arg.RelativeLockTime,
 		arg.AssetID,
 	)
+	return err
+}
+
+const SetTransferBroadcastAt = `-- name: SetTransferBroadcastAt :exec
+UPDATE asset_transfers
+SET broadcast_at = COALESCE(broadcast_at, $1)
+WHERE anchor_txn_id = (
+    SELECT txn_id FROM chain_txns WHERE txid = $2
+)
+`
+
+type SetTransferBroadcastAtParams struct {
+	BroadcastAt sql.NullInt64
+	AnchorTxid  []byte
+}
+
+// Durably record the first time a transfer's anchor transaction was
+// successfully published to the network. COALESCE preserves the original
+// timestamp if the broadcast step is ever repeated.
+func (q *Queries) SetTransferBroadcastAt(ctx context.Context, arg SetTransferBroadcastAtParams) error {
+	_, err := q.db.ExecContext(ctx, SetTransferBroadcastAt, arg.BroadcastAt, arg.AnchorTxid)
 	return err
 }
 
