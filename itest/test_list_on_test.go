@@ -387,6 +387,10 @@ var allTestCases = []*testCase{
 		test: testPsbtSignAnchorInputs,
 	},
 	{
+		name: "psbt publish retry missing parent",
+		test: testPsbtPublishRetryMissingParent,
+	},
+	{
 		name: "multi input psbt single asset id",
 		test: testMultiInputPsbtSingleAssetID,
 	},

@@ -110,6 +110,7 @@ var testCaseSeconds = map[string]int{
 	"psbt external input request proof":                     72,
 	"psbt external commit":                                  55,
 	"psbt sign anchor inputs":                               72,
+	"psbt publish retry missing parent":                     45,
 	"multi input psbt single asset id":                      77,
 	"psbt alt leaf anchoring":                               71,
 	"universe REST API":                                     48,
