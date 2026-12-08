@@ -1,6 +1,7 @@
 package tapcustody
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -18,10 +19,12 @@ import (
 	"github.com/lightninglabs/taproot-assets/address"
 	"github.com/lightninglabs/taproot-assets/asset"
 	mbox "github.com/lightninglabs/taproot-assets/authmailbox"
+	"github.com/lightninglabs/taproot-assets/commitment"
 	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/proof"
 	"github.com/lightninglabs/taproot-assets/tapnode"
 	"github.com/lightninglabs/taproot-assets/tapreorg"
+	"github.com/lightninglabs/taproot-assets/tapsend"
 	"github.com/lightninglabs/taproot-assets/taptls"
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/keychain"
@@ -895,31 +898,59 @@ func (c *Custodian) inspectWalletTx(walletTx *lndclient.Transaction) error {
 }
 
 // receiveProofs attempts to receive proofs for all outputs of the given
-// address and outpoint via the proof courier service. It will iterate over
-// the outputs and call receiveProof for each one.
+// address and outpoint via the proof courier service. It fetches the proof of
+// each output before it imports any of them.
 func (c *Custodian) receiveProofs(addr *address.Tap, op wire.OutPoint,
 	outputs map[asset.ID]address.AssetOutput, confHeight uint32) error {
 
+	// A courier may still be delivering its receipt to the sender after it
+	// returned a proof, so the context outlives the imports.
+	ctx, cancel := c.WithCtxQuitNoTimeout()
+	defer cancel()
+
+	proofs := make([]*proof.AnnotatedProof, 0, len(outputs))
 	for assetID, output := range outputs {
-		err := c.receiveProof(addr, op, assetID, output.ScriptKey)
+		addrProof, err := c.fetchProof(
+			ctx, addr, op, assetID, output.ScriptKey,
+		)
 		if err != nil {
 			return fmt.Errorf("unable to receive proof for output "+
 				"%s (script key %x) in %s: %w", assetID,
 				output.ScriptKey.PubKey.SerializeCompressed(),
 				op.String(), err)
 		}
+
+		// We're shutting down.
+		if addrProof == nil {
+			return nil
+		}
+
+		proofs = append(proofs, addrProof)
+	}
+
+	// The output key of a V0 or V1 address already pins the content of the
+	// output it detects. A V2 output is only announced by the sender.
+	if addr.Version >= address.V2 {
+		err := verifyReceiveOutput(addr, op, proofs)
+		if err != nil {
+			return err
+		}
+	}
+
+	for _, addrProof := range proofs {
+		if err := c.importProof(addrProof); err != nil {
+			return err
+		}
 	}
 
 	return nil
 }
 
-// receiveProof attempts to receive a proof for the given address and outpoint
-// via the proof courier service.
-func (c *Custodian) receiveProof(addr *address.Tap, op wire.OutPoint,
-	assetID asset.ID, scriptKey asset.ScriptKey) error {
-
-	ctx, cancel := c.WithCtxQuitNoTimeout()
-	defer cancel()
+// fetchProof fetches the proof for the given address and outpoint from the
+// proof courier service. It returns no proof if the context is done.
+func (c *Custodian) fetchProof(ctx context.Context, addr *address.Tap,
+	op wire.OutPoint, assetID asset.ID,
+	scriptKey asset.ScriptKey) (*proof.AnnotatedProof, error) {
 
 	scriptKeyBytes := scriptKey.PubKey.SerializeCompressed()
 	log.Debugf("Waiting to receive proof for script key %x", scriptKeyBytes)
@@ -930,8 +961,8 @@ func (c *Custodian) receiveProof(addr *address.Tap, op wire.OutPoint,
 		ctx, &addr.ProofCourierAddr, true,
 	)
 	if err != nil {
-		return fmt.Errorf("unable to initiate proof courier service "+
-			"handle: %w", err)
+		return nil, fmt.Errorf("unable to initiate proof courier "+
+			"service handle: %w", err)
 	}
 
 	// Update courier handle events subscribers before attempting to
@@ -950,7 +981,7 @@ func (c *Custodian) receiveProof(addr *address.Tap, op wire.OutPoint,
 			"retrieve proof")
 
 	case <-ctx.Done():
-		return nil
+		return nil, nil
 	}
 
 	// Attempt to receive proof via proof courier service.
@@ -971,20 +1002,32 @@ func (c *Custodian) receiveProof(addr *address.Tap, op wire.OutPoint,
 
 	addrProof, err := courier.ReceiveProof(ctx, recipient, loc)
 	if err != nil {
-		return fmt.Errorf("unable to receive proof using courier: %w",
-			err)
+		return nil, fmt.Errorf("unable to receive proof using "+
+			"courier: %w", err)
 	}
 
 	log.Debugf("Proof received (script_key=%x, asset_id=%x)",
 		scriptKeyBytes, assetID[:])
 
-	ctx, cancel = c.CtxBlocking()
+	return addrProof, nil
+}
+
+// importProof verifies a received proof and takes the asset it proves into
+// custody.
+func (c *Custodian) importProof(addrProof *proof.AnnotatedProof) error {
+	ctx, cancel := c.CtxBlocking()
 	defer cancel()
 
-	err = c.StakeReceive(ctx, addrProof)
+	err := c.StakeReceive(ctx, addrProof)
 	if err != nil {
+		var assetID []byte
+		if addrProof.AssetID != nil {
+			assetID = addrProof.AssetID[:]
+		}
+
 		return fmt.Errorf("unable to import proofs script_key=%x, "+
-			"asset_id=%x: %w", scriptKeyBytes, assetID[:], err)
+			"asset_id=%x: %w",
+			addrProof.ScriptKey.SerializeCompressed(), assetID, err)
 	}
 
 	// The proof is now verified and in custody. We will now finalize
@@ -993,6 +1036,150 @@ func (c *Custodian) receiveProof(addr *address.Tap, op wire.OutPoint,
 	c.proofSubscription.NewItemCreated.ChanIn() <- addrProof.Blob
 
 	return nil
+}
+
+// ErrUndisclosedAssets is returned for a receive whose anchor output commits
+// to assets that its proofs don't disclose.
+var ErrUndisclosedAssets = errors.New("anchor output commits to assets the " +
+	"proofs do not disclose")
+
+// verifyReceiveOutput checks that the anchor output of a receive commits to
+// exactly the assets of its proofs and the alt leaves they disclose. A wallet
+// must re-anchor every asset of an output it spends, so it can't spend an
+// output that holds an asset it has no proof for. The proofs are verified on
+// import; a proof whose anchor transaction differs from the chain fails there.
+func verifyReceiveOutput(addr *address.Tap, op wire.OutPoint,
+	proofs []*proof.AnnotatedProof) error {
+
+	if len(proofs) == 0 {
+		return fmt.Errorf("no proofs for the receive in %v", op)
+	}
+
+	var (
+		assets    []*asset.Asset
+		altLeaves []asset.AltLeaf[asset.Asset]
+		version   commitment.TapCommitmentVersion
+		pkScript  []byte
+	)
+	for idx, addrProof := range proofs {
+		tip, err := addrProof.Blob.AsSingleProof()
+		if err != nil {
+			return fmt.Errorf("unable to decode proof: %w", err)
+		}
+
+		if err := tip.Asset.Validate(); err != nil {
+			return fmt.Errorf("proof for %v has invalid asset: %w",
+				op, err)
+		}
+
+		if tip.OutPoint() != op {
+			return fmt.Errorf("proof for %v anchors %v", op,
+				tip.OutPoint())
+		}
+
+		commitmentProof := tip.InclusionProof.CommitmentProof
+		if commitmentProof == nil {
+			return fmt.Errorf("proof for %v has no commitment "+
+				"proof", op)
+		}
+
+		if err := asset.ValidAltLeaves(tip.AltLeaves); err != nil {
+			return fmt.Errorf("proof for %v has invalid alt "+
+				"leaves: %w", op, err)
+		}
+
+		assets = append(assets, tip.Asset.Copy())
+
+		proofVersion := commitmentProof.TaprootAssetProof.Version
+		if idx == 0 {
+			outIdx := tip.InclusionProof.OutputIndex
+			if int(outIdx) >= len(tip.AnchorTx.TxOut) {
+				return fmt.Errorf("proof for %v names output "+
+					"%d of %d", op, outIdx,
+					len(tip.AnchorTx.TxOut))
+			}
+
+			pkScript = tip.AnchorTx.TxOut[outIdx].PkScript
+			altLeaves = asset.CopyAltLeaves(tip.AltLeaves)
+			version = proofVersion
+
+			continue
+		}
+
+		if proofVersion != version {
+			return fmt.Errorf("proof for %v disagrees on "+
+				"commitment version (%d != %d)", op,
+				proofVersion, version)
+		}
+
+		sameAltLeaves, err := equalAltLeaves(altLeaves, tip.AltLeaves)
+		if err != nil {
+			return fmt.Errorf("unable to compare alt leaves "+
+				"for %v: %w", op, err)
+		}
+		if !sameAltLeaves {
+			return fmt.Errorf("%w: proofs disagree on alt leaves "+
+				"for %v", ErrUndisclosedAssets, op)
+		}
+	}
+
+	tapCommitment, err := commitment.FromAssets(&version, assets...)
+	if err != nil {
+		return fmt.Errorf("unable to build anchor commitment: %w", err)
+	}
+
+	err = tapCommitment.MergeAltLeaves(altLeaves)
+	if err != nil {
+		return fmt.Errorf("unable to merge alt leaves: %w", err)
+	}
+
+	script, _, _, err := tapsend.AnchorOutputScript(
+		&addr.InternalKey, addr.TapscriptSibling, tapCommitment,
+	)
+	if err != nil {
+		return fmt.Errorf("unable to build anchor script: %w", err)
+	}
+
+	if !bytes.Equal(script, pkScript) {
+		return fmt.Errorf("%w: %v", ErrUndisclosedAssets, op)
+	}
+
+	return nil
+}
+
+// equalAltLeaves reports whether two valid alt leaf slices commit to the same
+// set of leaves, regardless of slice order.
+func equalAltLeaves(a, b []asset.AltLeaf[asset.Asset]) (bool, error) {
+	if len(a) != len(b) {
+		return false, nil
+	}
+	if len(a) == 0 {
+		return true, nil
+	}
+
+	byKey := make(map[[32]byte][]byte, len(a))
+	for _, leaf := range asset.FromAltLeaves(a) {
+		node, err := leaf.Leaf()
+		if err != nil {
+			return false, err
+		}
+
+		byKey[leaf.AssetCommitmentKey()] = node.Value
+	}
+
+	for _, leaf := range asset.FromAltLeaves(b) {
+		node, err := leaf.Leaf()
+		if err != nil {
+			return false, err
+		}
+
+		expected, ok := byKey[leaf.AssetCommitmentKey()]
+		if !ok || !bytes.Equal(expected, node.Value) {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 // mapToTapAddr attempts to match a transaction output to a Taproot Asset

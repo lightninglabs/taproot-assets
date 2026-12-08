@@ -538,13 +538,17 @@ func randProof(t *testing.T, outputIndex int, tx *wire.MsgTx,
 
 	return randProofWithScriptKey(
 		t, outputIndex, tx, genesis, addr,
-		asset.NewScriptKey(&addr.ScriptKey), addr.Amount,
+		asset.NewScriptKey(&addr.ScriptKey), addr.Amount, false,
 	)
 }
 
+// randProofWithScriptKey returns a proof for the asset of the address. If
+// anchored, the output of the transaction commits to the asset under the keys
+// of the address, as the output of a V2 address receive does.
 func randProofWithScriptKey(t *testing.T, outputIndex int, tx *wire.MsgTx,
 	genesis *asset.Genesis, addr *address.AddrWithKeyInfo,
-	scriptKey asset.ScriptKey, amount uint64) *proof.AnnotatedProof {
+	scriptKey asset.ScriptKey, amount uint64,
+	anchored bool) *proof.AnnotatedProof {
 
 	a := asset.Asset{
 		Version:   asset.V0,
@@ -563,6 +567,40 @@ func randProofWithScriptKey(t *testing.T, outputIndex int, tx *wire.MsgTx,
 		}
 	}
 
+	ac, err := commitment.NewAssetCommitment(&a)
+	require.NoError(t, err)
+	tc, err := commitment.NewTapCommitment(nil, ac)
+	require.NoError(t, err)
+
+	inclusionProof := proof.TaprootProof{
+		InternalKey: test.RandPubKey(t),
+		OutputIndex: uint32(outputIndex),
+	}
+	if anchored {
+		_, assetProof, err := tc.Proof(
+			a.TapCommitmentKey(), a.AssetCommitmentKey(),
+		)
+		require.NoError(t, err)
+
+		_, siblingHash, err := commitment.MaybeEncodeTapscriptPreimage(
+			addr.TapscriptSibling,
+		)
+		require.NoError(t, err)
+
+		anchorKey := &addr.InternalKey
+		root := tc.TapscriptRoot(siblingHash)
+		pkScript, err := txscript.PayToTaprootScript(
+			txscript.ComputeTaprootOutputKey(anchorKey, root[:]),
+		)
+		require.NoError(t, err)
+		tx.TxOut[outputIndex].PkScript = pkScript
+
+		inclusionProof.InternalKey = anchorKey
+		inclusionProof.CommitmentProof = &proof.CommitmentProof{
+			Proof: *assetProof,
+		}
+	}
+
 	// The tip carries block context: a genesis-shaped file has no
 	// asset-bearing input to watch, so the receive stakes on the
 	// tip's confirmation instead, and a file without it is refused.
@@ -571,14 +609,11 @@ func randProofWithScriptKey(t *testing.T, outputIndex int, tx *wire.MsgTx,
 		BlockHeader: wire.BlockHeader{
 			Timestamp: time.Unix(rand.Int63(), 0),
 		},
-		BlockHeight:   1,
-		AnchorTx:      *tx,
-		TxMerkleProof: proof.TxMerkleProof{},
-		Asset:         a,
-		InclusionProof: proof.TaprootProof{
-			InternalKey: test.RandPubKey(t),
-			OutputIndex: uint32(outputIndex),
-		},
+		BlockHeight:    1,
+		AnchorTx:       *tx,
+		TxMerkleProof:  proof.TxMerkleProof{},
+		Asset:          a,
+		InclusionProof: inclusionProof,
 	}
 
 	f, err := proof.NewFile(proof.V0, *p)
@@ -586,11 +621,6 @@ func randProofWithScriptKey(t *testing.T, outputIndex int, tx *wire.MsgTx,
 
 	var buf bytes.Buffer
 	require.NoError(t, f.Encode(&buf))
-
-	ac, err := commitment.NewAssetCommitment(&a)
-	require.NoError(t, err)
-	tc, err := commitment.NewTapCommitment(nil, ac)
-	require.NoError(t, err)
 
 	op := wire.OutPoint{
 		Hash:  tx.TxHash(),
@@ -834,6 +864,7 @@ func (r *v2Receiver) newTransferOf(height uint32, genesis *asset.Genesis,
 
 	mockProof := randProofWithScriptKey(
 		t, outputIdx, tx.Tx, genesis, r.addr, outScriptKey, amount,
+		true,
 	)
 	err = r.h.courier.DeliverProof(
 		context.Background(), proof.Recipient{}, mockProof, nil,
@@ -1719,7 +1750,7 @@ func testV2ProofGroupMismatch(t *testing.T, otherFirst bool) {
 
 	otherProof := randProofWithScriptKey(
 		t, int(fragment.OutPoint.Index), &groupLastProof.AnchorTx,
-		&otherGenesis, &ungroupedAddr, otherScriptKey, 1,
+		&otherGenesis, &ungroupedAddr, otherScriptKey, 1, false,
 	)
 
 	fragment.Outputs[otherGenesis.ID()] = proof.SendOutput{

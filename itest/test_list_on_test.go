@@ -565,6 +565,10 @@ var allTestCases = []*testCase{
 		test: testAddressV2ImportFailsWithoutCourier,
 	},
 	{
+		name: "address v2 undisclosed asset",
+		test: testAddressV2UndisclosedAsset,
+	},
+	{
 		name: "transfer group key",
 		test: testTransferGroupKey,
 	},

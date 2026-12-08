@@ -154,6 +154,7 @@ var testCaseSeconds = map[string]int{
 	"address v2 self send":                                  48,
 	"address v2 with group key restart":                     142,
 	"address v2 import fails without courier":               51,
+	"address v2 undisclosed asset":                          70,
 	"transfer group key":                                    76,
 }
 
