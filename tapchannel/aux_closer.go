@@ -588,7 +588,7 @@ func createCloseAlloc(isLocal, isInitiator bool, outputSum uint64,
 	err := lfn.MapOptionZ(
 		shutdownMsg.ProofDeliveryAddr.ValOpt(), func(u []byte) error {
 			var err error
-			proofDeliveryUrl, err = url.Parse(string(u))
+			proofDeliveryUrl, err = parseProofDeliveryAddr(u)
 			return err
 		},
 	)

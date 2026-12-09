@@ -1746,7 +1746,7 @@ func assetToInteractiveVOutput(a asset.Asset, version asset.Version,
 	proofDeliveryUrl, err := lfn.MapOptionZ(
 		shutdownMsg.ProofDeliveryAddr.ValOpt(),
 		func(u []byte) lfn.Result[*url.URL] {
-			proofDeliveryUrl, err := url.Parse(string(u))
+			proofDeliveryUrl, err := parseProofDeliveryAddr(u)
 			if err != nil {
 				return lfn.Err[*url.URL](fmt.Errorf("unable "+
 					"to parse proof delivery address: %w",
@@ -1776,6 +1776,30 @@ func assetToInteractiveVOutput(a asset.Asset, version asset.Version,
 		ScriptKey:               asset.NewScriptKey(&scriptKey),
 		ProofDeliveryAddress:    proofDeliveryUrl,
 	}, nil
+}
+
+// parseProofDeliveryAddr parses a proof delivery address sent in a shutdown
+// message. The address ends up in the co-op close virtual packets, which are
+// persisted with the address encoded as its string form and decoded with
+// url.ParseRequestURI. An address is therefore only accepted if both the
+// address itself and its string form parse with that function, so that it
+// can always be read back.
+func parseProofDeliveryAddr(addr []byte) (*url.URL, error) {
+	u, err := url.ParseRequestURI(string(addr))
+	if err != nil {
+		return nil, err
+	}
+
+	// The string form of a parsed URL doesn't always parse again, for
+	// example if it contains escaped characters that are only accepted in
+	// their unescaped form.
+	_, err = url.ParseRequestURI(u.String())
+	if err != nil {
+		return nil, fmt.Errorf("unable to parse encoded address: %w",
+			err)
+	}
+
+	return u, nil
 }
 
 // InPlaceCustomCommitSort performs an in-place sort of a transaction, given a
