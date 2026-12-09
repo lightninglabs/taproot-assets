@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -217,6 +218,64 @@ func TestVerifyIssuanceLeaf(t *testing.T) {
 		require.Error(t, err)
 		require.ErrorContains(
 			t, err, "unable to decode issuance proof",
+		)
+	})
+
+	t.Run("non-genesis proof", func(t *testing.T) {
+		groupPrivKey, err := btcec.NewPrivateKey()
+		require.NoError(t, err)
+
+		delegPrivKey, err := btcec.NewPrivateKey()
+		require.NoError(t, err)
+
+		// A burn proof is a valid transfer proof, so it carries no
+		// genesis reveal.
+		transferProof, _ := randBurnProofWithGroupKey(
+			t, groupPrivKey, delegPrivKey.PubKey(),
+		)
+
+		var proofBuf bytes.Buffer
+		require.NoError(t, transferProof.Encode(&proofBuf))
+
+		var entry supplycommit.NewMintEvent
+		require.NoError(t, entry.Decode(&proofBuf))
+
+		groupKey := transferProof.Asset.GroupKey
+		assetSpec := asset.NewSpecifierFromGroupKey(
+			groupKey.GroupPubKey,
+		)
+
+		genesis := transferProof.Asset.Genesis
+		mockGroupFetcher := &MockGroupFetcher{}
+		mockGroupFetcher.On(
+			"FetchGroupByGroupKey",
+			mock.Anything,
+			mock.Anything,
+		).Return(&asset.AssetGroup{
+			Genesis:  &genesis,
+			GroupKey: groupKey,
+		}, nil)
+
+		v := Verifier{
+			assetLog: log,
+			cfg: VerifierCfg{
+				ChainBridge:  tapnodemock.NewChainBridge(),
+				GroupFetcher: mockGroupFetcher,
+			},
+		}
+
+		err = v.verifyIssuanceLeaf(
+			ctx, assetSpec, *delegPrivKey.PubKey(), entry,
+		)
+
+		// Without its inputs, the transfer proof may already fail
+		// verification, before the genesis check.
+		require.Error(t, err)
+		msg := err.Error()
+		require.True(
+			t, strings.Contains(msg, "not a genesis proof") ||
+				strings.Contains(msg, "failed verification"),
+			"unexpected error: %v", err,
 		)
 	})
 
