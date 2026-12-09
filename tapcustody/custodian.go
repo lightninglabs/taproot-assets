@@ -1221,6 +1221,21 @@ msgLoop:
 			len(fragment.Outputs))
 
 		op := fragment.OutPoint
+		err = checkFragmentOutputs(tapAddr.Tap, fragment)
+		if err != nil {
+			c.publishSubscriberStatusEvent(
+				NewAssetReceiveErrorEvent(
+					err, *tapAddr.Tap, op, 0,
+					address.StatusTransactionDetected,
+				),
+			)
+
+			log.Errorf("Send fragment doesn't match address: %v",
+				err)
+
+			continue
+		}
+
 		outputs := make(map[asset.ID]address.AssetOutput)
 		for assetID, output := range fragment.Outputs {
 			scriptKey, err := asset.DeriveUniqueScriptKey(
@@ -1481,6 +1496,35 @@ func (c *Custodian) decryptMailboxMsg(ctx context.Context,
 	return proof.DecryptSendFragment(ctx, msg, deriveSharedKey)
 }
 
+// checkFragmentOutputs returns an error if, for an address without a group key,
+// an output of the send fragment is for an asset other than the address's, or
+// if, for an address with a non-zero amount, the output amounts don't add up
+// to the address's amount.
+func checkFragmentOutputs(addr *address.Tap,
+	fragment *proof.SendFragment) error {
+
+	var total uint64
+	for assetID, output := range fragment.Outputs {
+		if addr.GroupKey == nil && assetID != addr.AssetID {
+			return fmt.Errorf("output asset ID %v doesn't match "+
+				"address asset ID %v", assetID, addr.AssetID)
+		}
+
+		sum := total + output.Amount
+		if sum < total {
+			return fmt.Errorf("output amounts overflow")
+		}
+		total = sum
+	}
+
+	if addr.Amount != 0 && total != addr.Amount {
+		return fmt.Errorf("output amounts add up to %d, address "+
+			"amount is %d", total, addr.Amount)
+	}
+
+	return nil
+}
+
 // checkProofAvailable checks the proof storage if a proof for the given event
 // is already available. If it is, and it checks out, the event is updated.
 func (c *Custodian) checkProofAvailable(event *address.Event) (bool, error) {
@@ -1590,11 +1634,9 @@ func (c *Custodian) mapProofToEvent(p proof.Blob) error {
 		// We capture the matching event so we can use it in error
 		// paths to publish error events to subscribers.
 		matchingEvent, ok := c.events[lastProof.OutPoint()]
-		addrMatches := ok && AddrMatchesAsset(
-			matchingEvent.Addr,
-			&lastProof.Asset,
-		)
-		if !addrMatches {
+		eventMatches := ok &&
+			EventMatchesProof(matchingEvent, lastProof)
+		if !eventMatches {
 			log.Debugf("Proof doesn't match any events, skipping.")
 			return nil
 		}
@@ -1804,6 +1846,29 @@ func (c *Custodian) setReceiveCompleted(event *address.Event,
 
 			return nil
 		}
+
+		// For an address that uses send manifests, the received asset
+		// must match the address and the amount of the event output.
+		if !event.Addr.UsesSendManifests() {
+			continue
+		}
+
+		received, err := c.receivedAsset(ctxt, loc)
+		if err != nil {
+			return fmt.Errorf("error fetching received asset %s: "+
+				"%w", assetID, err)
+		}
+
+		if !AddrMatchesAsset(event.Addr, received) {
+			return fmt.Errorf("received asset %s doesn't match "+
+				"address", assetID)
+		}
+
+		if received.Amount != output.Amount {
+			return fmt.Errorf("received amount %d of asset %s "+
+				"doesn't match event output amount %d",
+				received.Amount, assetID, output.Amount)
+		}
 	}
 
 	log.Debugf("All proofs received for event %s, completing it",
@@ -1830,6 +1895,29 @@ func (c *Custodian) setReceiveCompleted(event *address.Event,
 	))
 
 	return nil
+}
+
+// receivedAsset returns the asset of the proof that the proof archive holds
+// for the given locator.
+func (c *Custodian) receivedAsset(ctx context.Context,
+	loc proof.Locator) (*asset.Asset, error) {
+
+	blob, err := c.cfg.ProofArchive.FetchProof(ctx, loc)
+	if err != nil {
+		return nil, fmt.Errorf("unable to fetch proof: %w", err)
+	}
+
+	file, err := blob.AsFile()
+	if err != nil {
+		return nil, fmt.Errorf("unable to decode proof file: %w", err)
+	}
+
+	lastProof, err := file.LastProof()
+	if err != nil {
+		return nil, fmt.Errorf("unable to decode last proof: %w", err)
+	}
+
+	return &lastProof.Asset, nil
 }
 
 // RegisterSubscriber adds a new subscriber to the set of subscribers that will
@@ -1948,7 +2036,7 @@ func AddrMatchesAsset(addr *address.AddrWithKeyInfo, a *asset.Asset) bool {
 		return false
 	}
 
-	groupKeyEqual := groupKeyBothNil ||
+	groupKeyEqual := groupKeyNoneNil &&
 		addr.GroupKey.IsEqual(&a.GroupKey.GroupPubKey)
 
 	assetIDEqual := addr.AssetID == a.ID()
@@ -1977,11 +2065,23 @@ func AddrMatchesAsset(addr *address.AddrWithKeyInfo, a *asset.Asset) bool {
 }
 
 // EventMatchesProof returns true if the given event matches the given proof.
+// For an address that uses send manifests, the proof matches if its asset ID
+// and script key are those of one of the event's outputs.
 func EventMatchesProof(event *address.Event, p *proof.Proof) bool {
 	log.Tracef("EventMatchesProof: event_op=%s, proof_op=%s",
 		event.Outpoint, p.OutPoint())
-	return AddrMatchesAsset(event.Addr, &p.Asset) &&
-		event.Outpoint == p.OutPoint()
+
+	if event.Outpoint != p.OutPoint() {
+		return false
+	}
+
+	if !event.Addr.UsesSendManifests() {
+		return AddrMatchesAsset(event.Addr, &p.Asset)
+	}
+
+	output, ok := event.Outputs[p.Asset.ID()]
+
+	return ok && output.ScriptKey.PubKey.IsEqual(p.Asset.ScriptKey.PubKey)
 }
 
 // verifierCtx returns a verifier context that can be used to verify proofs.
