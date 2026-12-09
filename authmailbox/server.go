@@ -25,6 +25,7 @@ import (
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"golang.org/x/exp/maps"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -55,6 +56,13 @@ const (
 	// persisted in MsgStore before being published, so an
 	// evicted subscriber recovers via replay on reconnect.
 	maxSubscriberOverflow = 64
+
+	// maxMessagesResponseSize is the maximum total marshaled size, in
+	// bytes, of the messages sent to a receiving client in a single
+	// response. Larger sets of messages are split across multiple
+	// responses, so that each one stays well below the 4 MiB that gRPC
+	// clients accept by default.
+	maxMessagesResponseSize = 1024 * 1024
 )
 
 // ServerConfig is the configuration struct for the mailbox server. It contains
@@ -485,13 +493,7 @@ func (s *Server) handleStream(ctx context.Context,
 
 			rpcMsgs := fn.Map(msgs, MarshalMessage)
 
-			err := grpcStream.Send(&toClientMsg{
-				ResponseType: &respTypeMessages{
-					Messages: &mboxrpc.MailboxMessages{
-						Messages: rpcMsgs,
-					},
-				},
-			})
+			err := sendMessages(grpcStream, rpcMsgs)
 			if err != nil {
 				return fmt.Errorf("unable to send message: %w",
 					err)
@@ -528,6 +530,41 @@ func (s *Server) handleStream(ctx context.Context,
 			return fmt.Errorf("server shutting down")
 		}
 	}
+}
+
+// sendMessages sends the given messages to the client in order, split across
+// as many responses as needed to keep the messages of each response within
+// maxMessagesResponseSize. Every response carries at least one message, so a
+// single message exceeding the budget is sent on its own.
+func sendMessages(grpcStream serverStream,
+	msgs []*mboxrpc.MailboxMessage) error {
+
+	for len(msgs) > 0 {
+		n, size := 1, proto.Size(msgs[0])
+		for n < len(msgs) {
+			size += proto.Size(msgs[n])
+			if size > maxMessagesResponseSize {
+				break
+			}
+
+			n++
+		}
+
+		err := grpcStream.Send(&toClientMsg{
+			ResponseType: &respTypeMessages{
+				Messages: &mboxrpc.MailboxMessages{
+					Messages: msgs[:n],
+				},
+			},
+		})
+		if err != nil {
+			return err
+		}
+
+		msgs = msgs[n:]
+	}
+
+	return nil
 }
 
 // disconnectClient removes a client from the list of connected clients and

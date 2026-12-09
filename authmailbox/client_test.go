@@ -16,6 +16,7 @@ import (
 	"github.com/lightningnetwork/lnd/clock"
 	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 type clientHarness struct {
@@ -615,6 +616,90 @@ func TestReceiveBacklog(t *testing.T) {
 			client.readMessages(t, tc.expected...)
 		})
 	}
+}
+
+// TestReceiveLargeBacklog tests that a client receives, completely and in
+// order, a backlog whose total size exceeds gRPC's default 4 MiB client receive
+// limit, and that new messages are still delivered after it.
+func TestReceiveLargeBacklog(t *testing.T) {
+	ctx := context.Background()
+	harness := NewMockServer(t)
+	clientCfg := harness.clientCfg
+
+	receiver, _ := test.RandKeyDesc(t)
+	sender, _ := test.RandKeyDesc(t)
+	payload := bytes.Repeat([]byte{0xaa}, MsgMaxSize)
+
+	// Store enough max-size messages that a single response carrying
+	// all of them would exceed the client's receive limit.
+	const numMsgs = 100
+	var (
+		backlogIDs  []uint64
+		backlogSize int
+	)
+	for range numMsgs {
+		msg := &Message{
+			ReceiverKey:      *receiver.PubKey,
+			EncryptedPayload: payload,
+			ArrivalTimestamp: time.Now(),
+		}
+
+		var err error
+		msg.ID, err = harness.mockMsgStore.StoreMessage(
+			ctx, randProof(t), msg,
+		)
+		require.NoError(t, err)
+
+		backlogIDs = append(backlogIDs, msg.ID)
+		backlogSize += proto.Size(MarshalMessage(msg))
+	}
+	require.Greater(t, backlogSize, 4*1024*1024)
+
+	senderClient := newClientHarness(
+		t, clientCfg, sender, MessageFilter{}, false,
+	)
+	filter := MessageFilter{
+		After: time.Now().Add(-time.Hour),
+	}
+	receiverClient := newClientHarness(
+		t, clientCfg, receiver, filter, true,
+	)
+	t.Cleanup(func() {
+		senderClient.stop(t)
+		receiverClient.stop(t)
+	})
+
+	readIDs := func(n int) []uint64 {
+		t.Helper()
+
+		var ids []uint64
+		for len(ids) < n {
+			select {
+			case inbound := <-receiverClient.msgChan:
+				for _, msg := range inbound.Messages {
+					ids = append(ids, msg.MessageId)
+				}
+
+			case <-time.After(testTimeout):
+				t.Fatalf("timeout after receiving %d of %d "+
+					"messages", len(ids), n)
+			}
+		}
+
+		return ids
+	}
+
+	// The whole backlog must arrive, in the order it was stored.
+	require.Equal(t, backlogIDs, readIDs(numMsgs))
+
+	// A new message sent after the backlog must still be delivered.
+	txProof := proof.MockTxProof(t)
+	txProof.BlockHeight = 100
+	msgID, err := senderClient.client.SendMessage(
+		ctx, *receiver.PubKey, payload, *txProof,
+	)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{msgID}, readIDs(1))
 }
 
 // TestReconnectAfterStreamError tests that the client reconnects after
