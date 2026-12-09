@@ -34,6 +34,14 @@ import (
 // shutdownErr is used in multiple spots when exiting the sig batch processor.
 var shutdownErr = fmt.Errorf("tapd is shutting down")
 
+// secondLevelSigHashType is the sighash type all second-level HTLC signatures
+// must use. lnd generates and sweeps second-level HTLC transactions with this
+// type. The sweep path re-encodes the peer's sig by appending its stored
+// sighash byte, so any other value (notably SIGHASH_DEFAULT, 0x00) would
+// produce an invalid witness element at force close.
+const secondLevelSigHashType = txscript.SigHashSingle |
+	txscript.SigHashAnyOneCanPay
+
 // VirtualPacketSigner is an interface that can be used to sign virtual packets.
 type VirtualPacketSigner interface {
 	// SignVirtualPacket signs the virtual transaction of the given packet
@@ -440,9 +448,16 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 		// different virtual prevout, and therefore a different sighash.
 		const virtualInputIdx = 0
 
+		sigHashType := txscript.SigHashType(sig.SigHashType.Val)
+		if sigHashType != secondLevelSigHashType {
+			return fmt.Errorf("unexpected sighash type %v for "+
+				"second level sig for asset ID %v", sigHashType,
+				vIn.PrevID.ID)
+		}
+
 		err = validator.validateSchnorrSig(
 			virtualTx, vIn.Asset(), newAsset, virtualInputIdx,
-			txscript.SigHashType(sig.SigHashType.Val), sig.Sig.Val,
+			sigHashType, sig.Sig.Val,
 		)
 		if err != nil {
 			return fmt.Errorf("error validating second level sig "+

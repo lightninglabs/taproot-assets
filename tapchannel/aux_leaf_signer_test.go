@@ -711,7 +711,7 @@ func TestVerifyHtlcSignatureMultiAsset(t *testing.T) {
 
 		sigHash, err := tapscript.InputScriptSpendSigHash(
 			virtualTx, vIn.Asset(), newAsset, 0,
-			txscript.SigHashDefault, &tapLeaf,
+			secondLevelSigHashType, &tapLeaf,
 		)
 		require.NoError(t, err)
 
@@ -724,7 +724,7 @@ func TestVerifyHtlcSignatureMultiAsset(t *testing.T) {
 		require.NoError(t, err)
 
 		sigs[idx] = cmsg.NewAssetSig(
-			vIn.PrevID.ID, sig, txscript.SigHashDefault,
+			vIn.PrevID.ID, sig, secondLevelSigHashType,
 		)
 	}
 
@@ -737,7 +737,7 @@ func TestVerifyHtlcSignatureMultiAsset(t *testing.T) {
 	// Corrupting only the signature of the second asset ID must still be
 	// detected.
 	sigs[1] = cmsg.NewAssetSig(
-		sigs[1].AssetID.Val, testSchnorrSig, txscript.SigHashDefault,
+		sigs[1].AssetID.Val, testSchnorrSig, secondLevelSigHashType,
 	)
 	require.ErrorContains(t, verifyHtlcSignature(
 		testChainParams, chanState, &commitTx, keyRing, sigs,
