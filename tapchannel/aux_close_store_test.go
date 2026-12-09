@@ -70,6 +70,8 @@ func TestSQLAuxCloseStoreRoundTrip(t *testing.T) {
 		{},
 		{STXO: true},
 		{STXO: true, Spender: true},
+		{SplitTreeV1: true},
+		{STXO: true, Spender: true, SplitTreeV1: true},
 	}
 	for _, stxoFeatures := range allFeatures {
 		stxoFeatures := stxoFeatures
@@ -296,7 +298,8 @@ func TestSQLAuxCloseStoreChanClose(t *testing.T) {
 // TestSQLAuxCloseStoreLegacyFormats verifies that blobs written in the
 // previous formats are still read, as a close info without asset outputs
 // and template ID, and without shutdown records. Version 2 predates the
-// spender flag, version 3 carries it.
+// spender flag, version 3 carries it, and version 4 carries the split tree
+// flag as well.
 func TestSQLAuxCloseStoreLegacyFormats(t *testing.T) {
 	t.Parallel()
 
@@ -317,13 +320,25 @@ func TestSQLAuxCloseStoreLegacyFormats(t *testing.T) {
 		},
 		{
 			name:         "version 3, stxo",
-			version:      closeInfoFormatVersionSingle,
+			version:      closeInfoFormatVersionSpender,
 			stxoFeatures: STXOFeatures{STXO: true},
 		},
 		{
 			name:         "version 3, stxo and spender",
-			version:      closeInfoFormatVersionSingle,
+			version:      closeInfoFormatVersionSpender,
 			stxoFeatures: STXOFeatures{STXO: true, Spender: true},
+		},
+		{
+			name:         "version 4, stxo and spender",
+			version:      closeInfoFormatVersionSplitTree,
+			stxoFeatures: STXOFeatures{STXO: true, Spender: true},
+		},
+		{
+			name:    "version 4, stxo, spender and split tree v1",
+			version: closeInfoFormatVersionSplitTree,
+			stxoFeatures: STXOFeatures{
+				STXO: true, Spender: true, SplitTreeV1: true,
+			},
 		},
 	}
 
@@ -340,14 +355,12 @@ func TestSQLAuxCloseStoreLegacyFormats(t *testing.T) {
 
 			// The legacy formats are the version byte followed by
 			// a single candidate body, with the spender flag only
-			// from version 3 on.
-			withSpender := tc.version >=
-				closeInfoFormatVersionSingle
-
+			// from version 3 on and the split tree flag only from
+			// version 4 on.
 			var buf bytes.Buffer
 			err := binary.Write(&buf, binary.BigEndian, tc.version)
 			require.NoError(t, err)
-			err = encodeCloseInfoBody(&buf, legacy, withSpender)
+			err = encodeCloseInfoBody(&buf, legacy, tc.version)
 			require.NoError(t, err)
 			err = blobs.PutAuxCloseBlob(ctx, chanPoint, buf.Bytes())
 			require.NoError(t, err)

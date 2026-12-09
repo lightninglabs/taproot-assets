@@ -95,8 +95,9 @@ type persistedCloseInfo struct {
 	// closeFee is the BTC fee paid for the cooperative close transaction.
 	closeFee int64
 
-	// stxoFeatures records which STXO related leaves were enabled for
-	// the channel at AuxCloseOutputs time. The negotiator's feature map
+	// stxoFeatures records which STXO related leaves, and which split
+	// tree version, were enabled for the channel at AuxCloseOutputs
+	// time. The negotiator's feature map
 	// is in-memory only and would default to "no STXO" after a restart,
 	// causing the recovery path to compute different commitments and
 	// proofs. We persist this explicitly so the post-restart pipeline
@@ -223,7 +224,7 @@ const (
 
 // File format (all integers big-endian):
 //
-//	uint8   format version (currently 4)
+//	uint8   format version (currently 5)
 //	uint8   hasShutdownMsg (0 or 1)
 //	  if set:
 //	    uint32  length
@@ -233,6 +234,7 @@ const (
 //	    int64   closeFee
 //	    uint8   supportSTXO (0 or 1)
 //	    uint8   supportSpender (0 or 1, version 3 and up)
+//	    uint8   splitTreeV1 (0 or 1, version 4 and up)
 //	    uint32  numVPackets         (post-mutation)
 //	      per vPacket:
 //	        uint32 length
@@ -252,13 +254,15 @@ const (
 //	        uint16 pkScript length
 //	        bytes  pkScript
 //
-// Version 2 and 3 blobs hold the close info alone, without the shutdown
+// Version 2, 3 and 4 blobs hold the close info alone, without the shutdown
 // records, the template ID and the asset outputs, and are still read.
-// Version 2 additionally lacks the spender flag.
+// Version 3 lacks the split tree flag, and version 2 additionally lacks the
+// spender flag.
 const (
-	closeInfoFormatVersion       uint8 = 4
-	closeInfoFormatVersionSingle uint8 = 3
-	closeInfoFormatVersionSTXO   uint8 = 2
+	closeInfoFormatVersion          uint8 = 5
+	closeInfoFormatVersionSplitTree uint8 = 4
+	closeInfoFormatVersionSpender   uint8 = 3
+	closeInfoFormatVersionSTXO      uint8 = 2
 )
 
 func writeVPacketList(w io.Writer, pkts []*tappsbt.VPacket) error {
@@ -355,7 +359,8 @@ func encodeChanClose(w io.Writer, chanClose *persistedChanClose) error {
 	}
 
 	info := chanClose.closeInfo
-	if err := encodeCloseInfoBody(w, info, true); err != nil {
+	err = encodeCloseInfoBody(w, info, closeInfoFormatVersion)
+	if err != nil {
 		return err
 	}
 	if _, err := w.Write(info.templateID[:]); err != nil {
@@ -386,26 +391,36 @@ func readFlag(r io.Reader) (bool, error) {
 }
 
 // encodeCloseInfoBody writes the fields of a single candidate that are shared
-// between the single candidate (versions 2 and 3) and the list (version 4)
-// formats. The spender flag is only part of the body from version 3 on.
+// between the single candidate (versions 2 to 4) and the list (version 5)
+// formats, in the given format version. The spender flag is only part of the
+// body from version 3 on, the split tree flag from version 4 on.
 func encodeCloseInfoBody(w io.Writer, info *persistedCloseInfo,
-	withSpender bool) error {
+	version uint8) error {
 
 	if err := binary.Write(w, binary.BigEndian, info.closeFee); err != nil {
 		return err
 	}
-	var stxoByte, spenderByte uint8
+	var stxoByte, spenderByte, splitTreeByte uint8
 	if info.stxoFeatures.STXO {
 		stxoByte = 1
 	}
 	if info.stxoFeatures.Spender {
 		spenderByte = 1
 	}
+	if info.stxoFeatures.SplitTreeV1 {
+		splitTreeByte = 1
+	}
 	if err := binary.Write(w, binary.BigEndian, stxoByte); err != nil {
 		return err
 	}
-	if withSpender {
+	if version >= closeInfoFormatVersionSpender {
 		err := binary.Write(w, binary.BigEndian, spenderByte)
+		if err != nil {
+			return err
+		}
+	}
+	if version >= closeInfoFormatVersionSplitTree {
+		err := binary.Write(w, binary.BigEndian, splitTreeByte)
 		if err != nil {
 			return err
 		}
@@ -533,11 +548,11 @@ func decodeChanClose(r io.Reader) (*persistedChanClose, error) {
 
 	switch version {
 	// The previous formats hold the close info alone, without the asset
-	// outputs. The spender flag was recorded from version 3 on, any
-	// earlier close predates the spender leaves.
-	case closeInfoFormatVersionSTXO, closeInfoFormatVersionSingle:
-		withSpender := version >= closeInfoFormatVersionSingle
-		info, err := decodeCloseInfoBody(r, withSpender)
+	// outputs.
+	case closeInfoFormatVersionSTXO, closeInfoFormatVersionSpender,
+		closeInfoFormatVersionSplitTree:
+
+		info, err := decodeCloseInfoBody(r, version)
 		if err != nil {
 			return nil, err
 		}
@@ -584,7 +599,7 @@ func decodeChanClose(r io.Reader) (*persistedChanClose, error) {
 			return &chanClose, nil
 		}
 
-		info, err := decodeCloseInfoBody(r, true)
+		info, err := decodeCloseInfoBody(r, version)
 		if err != nil {
 			return nil, err
 		}
@@ -607,9 +622,10 @@ func decodeChanClose(r io.Reader) (*persistedChanClose, error) {
 }
 
 // decodeCloseInfoBody reads the fields of a single candidate that are shared
-// between the single candidate and the list formats.
+// between the single candidate and the list formats, in the given format
+// version.
 func decodeCloseInfoBody(r io.Reader,
-	withSpender bool) (*persistedCloseInfo, error) {
+	version uint8) (*persistedCloseInfo, error) {
 
 	info := &persistedCloseInfo{}
 	if err := binary.Read(
@@ -624,13 +640,26 @@ func decodeCloseInfoBody(r io.Reader,
 	}
 	info.stxoFeatures.STXO = stxoByte != 0
 
-	if withSpender {
+	// The spender flag was recorded from version 3 on. Any earlier close
+	// predates the spender leaves.
+	if version >= closeInfoFormatVersionSpender {
 		var spenderByte uint8
 		err := binary.Read(r, binary.BigEndian, &spenderByte)
 		if err != nil {
 			return nil, err
 		}
 		info.stxoFeatures.Spender = spenderByte != 0
+	}
+
+	// The split tree flag was recorded from version 4 on. Any earlier
+	// close has BranchV0 split trees.
+	if version >= closeInfoFormatVersionSplitTree {
+		var splitTreeByte uint8
+		err := binary.Read(r, binary.BigEndian, &splitTreeByte)
+		if err != nil {
+			return nil, err
+		}
+		info.stxoFeatures.SplitTreeV1 = splitTreeByte != 0
 	}
 
 	pkts, err := readVPacketList(r)

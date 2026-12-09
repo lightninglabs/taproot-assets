@@ -884,14 +884,17 @@ func TestSupportsRbfClose(t *testing.T) {
 	// A peer with features, but without the RBF close bit, doesn't
 	// support it either.
 	records := auxInitRecords(t, lnwire.NewRawFeatureVector(
-		tapfeatures.STXOOptional,
+		tapfeatures.STXOOptional, tapfeatures.STXOSpenderOptional,
+		tapfeatures.SplitTreeV1Optional,
 	))
 	require.NoError(t, negotiator.ProcessInitRecords(peer, records))
 	require.False(t, closer.SupportsRbfClose(chanID, peer))
 
 	// Once the bit is signalled, it does.
 	records = auxInitRecords(t, lnwire.NewRawFeatureVector(
-		tapfeatures.STXOOptional, tapfeatures.RbfCoopCloseOptional,
+		tapfeatures.STXOOptional, tapfeatures.STXOSpenderOptional,
+		tapfeatures.SplitTreeV1Optional,
+		tapfeatures.RbfCoopCloseOptional,
 	))
 	require.NoError(t, negotiator.ProcessInitRecords(peer, records))
 	require.True(t, closer.SupportsRbfClose(chanID, peer))

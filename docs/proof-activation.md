@@ -98,12 +98,6 @@ For each asset channel, before the activation height:
        Asset channel <channel point>: its commitment carries no spender
        leaves. ...
 
-The `TestSpenderLeafUpgrade` itest, run by `make itest-cc-compat`, takes
-a channel through these steps from v0.8.4: it opens the channel,
-upgrades both peers, reconnects them, updates the channel once and
-checks that both peers report spender leaves, then force closes it past
-the activation height and verifies the proofs of the swept outputs.
-
 ### Channels that can't be migrated in time
 
 If a peer won't run v0.8.5 before the activation height, the feature is
