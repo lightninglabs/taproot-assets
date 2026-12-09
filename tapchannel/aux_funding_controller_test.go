@@ -102,6 +102,9 @@ func randFundingProof(t *testing.T) proof.Proof {
 		block, 0, FundingOutputIndex,
 	)
 
+	// Funding output assets carry the funding script key.
+	p.Asset.ScriptKey = testFundingScriptKey(t, p.Asset.ID(), false)
+
 	// Funding output assets never carry time locks; a randomized lock
 	// would trip the structural checks before the property under test.
 	p.Asset.LockTime = 0
@@ -299,6 +302,12 @@ func TestValidateFundingProofs(t *testing.T) {
 		// challenge witness carried by the random test proofs).
 		suffix1 := randFundingProof(t)
 		suffix2 := randFundingProof(t)
+		suffix1.Asset.ScriptKey = testFundingScriptKey(
+			t, suffix1.Asset.ID(), true,
+		)
+		suffix2.Asset.ScriptKey = testFundingScriptKey(
+			t, suffix2.Asset.ID(), true,
+		)
 		sharedOutpoint := test.RandOp(t)
 		suffix1.Asset.PrevWitnesses[0].PrevID = &asset.PrevID{
 			OutPoint:  sharedOutpoint,

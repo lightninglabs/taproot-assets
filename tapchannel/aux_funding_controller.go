@@ -33,6 +33,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/tapfreighter"
 	"github.com/lightninglabs/taproot-assets/tapnode"
 	"github.com/lightninglabs/taproot-assets/tappsbt"
+	"github.com/lightninglabs/taproot-assets/tapscript"
 	"github.com/lightninglabs/taproot-assets/tapsend"
 	"github.com/lightninglabs/taproot-assets/taptls"
 	"github.com/lightninglabs/taproot-assets/vm"
@@ -1963,6 +1964,16 @@ func (f *FundingController) processFundingMsg(ctx context.Context,
 			return tempPID, nil
 		}
 
+		// All funding leaves are known now, so we can check that
+		// they carry the script keys the channel spend path expects.
+		err = validateFundingScriptKeys(fundingCommitmentAssets(
+			assetFunding.fundingAssetCommitment,
+		))
+		if err != nil {
+			return tempPID, fmt.Errorf("invalid funding output: "+
+				"%w", err)
+		}
+
 		// Now that we've validated the funding input and output
 		// proofs, we'll send an accept to the remote party.
 		assetAck := cmsg.NewAssetFundingAck(tempPID, true)
@@ -2888,7 +2899,15 @@ func validateFundingProofs(ctx context.Context, vCtx proof.VerifierCtx,
 			len(seenAssetKeys), len(expectedAssetKeys))
 	}
 
-	return nil
+	// With the full set of funding leaves verified, check that they carry
+	// the script keys the channel spend path expects.
+	fundingAssets := fn.Map(
+		outputs, func(o *cmsg.AssetOutput) *asset.Asset {
+			return &o.Proof.Val.Asset
+		},
+	)
+
+	return validateFundingScriptKeys(fundingAssets)
 }
 
 // fundingAssetKey uniquely identifies an asset leaf within a funding
@@ -2927,6 +2946,85 @@ func expectedFundingAssetKeys(
 	}
 
 	return assetKeys
+}
+
+// fundingCommitmentAssets returns the funding assets committed to by a
+// funding commitment, leaving out alt leaves.
+func fundingCommitmentAssets(
+	commit *commitment.TapCommitment) []*asset.Asset {
+
+	committedAssets := commit.CommittedAssets()
+	fundingAssets := make([]*asset.Asset, 0, len(committedAssets))
+	for _, committedAsset := range committedAssets {
+		if committedAsset.IsAltLeaf() {
+			continue
+		}
+
+		fundingAssets = append(fundingAssets, committedAsset)
+	}
+
+	return fundingAssets
+}
+
+// expectedFundingScriptKey returns the script key a funding asset leaf of the
+// given asset ID must carry. A channel holding a single asset ID uses the
+// shared OP_TRUE funding script tree, a channel holding several asset IDs uses
+// the per asset ID unique tree. This mirrors how the funding leaves are spent
+// again later on (see signCommitVirtualPackets).
+func expectedFundingScriptKey(assetID asset.ID,
+	uniqueKeys bool) (*btcec.PublicKey, error) {
+
+	if !uniqueKeys {
+		return tapscript.NewChannelFundingScriptTree().TaprootKey, nil
+	}
+
+	scriptTree, err := tapscript.NewChannelFundingScriptTreeUniqueID(
+		assetID,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return scriptTree.TaprootKey, nil
+}
+
+// validateFundingScriptKeys requires every funding asset leaf to carry the
+// funding script key the channel spend path expects for it. Commitment,
+// cooperative close and sweep transactions all spend the funding leaves with
+// the OP_TRUE control block of the funding script trees, so a leaf under any
+// other script key would leave the channel assets unspendable at every close.
+func validateFundingScriptKeys(fundingAssets []*asset.Asset) error {
+	assetIDs := make(map[asset.ID]struct{}, len(fundingAssets))
+	for _, fundingAsset := range fundingAssets {
+		assetIDs[fundingAsset.ID()] = struct{}{}
+	}
+	uniqueKeys := len(assetIDs) > 1
+
+	for idx, fundingAsset := range fundingAssets {
+		scriptKey := fundingAsset.ScriptKey.PubKey
+		if scriptKey == nil {
+			return fmt.Errorf("funding asset %d has no script key",
+				idx)
+		}
+
+		expectedKey, err := expectedFundingScriptKey(
+			fundingAsset.ID(), uniqueKeys,
+		)
+		if err != nil {
+			return fmt.Errorf("unable to derive funding script "+
+				"key: %w", err)
+		}
+
+		actualKey := schnorr.SerializePubKey(scriptKey)
+		wantKey := schnorr.SerializePubKey(expectedKey)
+		if !bytes.Equal(actualKey, wantKey) {
+			return fmt.Errorf("funding asset %d carries script "+
+				"key %x, expected funding script key %x", idx,
+				actualKey, wantKey)
+		}
+	}
+
+	return nil
 }
 
 // validateConfirmedFunding binds the funding proof suffixes stored in the
@@ -3289,7 +3387,13 @@ func validateConfirmedFundingProofs(channel lnwallet.AuxChanState,
 		seenAssetKeys[assetKey] = struct{}{}
 	}
 
-	return nil
+	fundingAssets := fn.Map(
+		outputs, func(o *cmsg.AssetOutput) *asset.Asset {
+			return &o.Proof.Val.Asset
+		},
+	)
+
+	return validateFundingScriptKeys(fundingAssets)
 }
 
 // checkFundingCommitmentRoot reconstructs the funding commitment from the
