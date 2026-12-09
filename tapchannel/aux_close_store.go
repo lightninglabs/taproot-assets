@@ -43,8 +43,8 @@ func (c closeTemplateID) IsZero() bool {
 }
 
 // persistedChanClose is the close state persisted for a channel: the
-// shutdown records we sent, and the close info once the asset outputs of the
-// close transaction are built.
+// shutdown records we sent, and the close infos once the asset outputs of
+// the close transactions are built.
 type persistedChanClose struct {
 	// shutdownMsg are the shutdown records we sent for the channel, if
 	// any. A shutdown that is sent again, after a reconnect or a restart,
@@ -52,9 +52,13 @@ type persistedChanClose struct {
 	// them.
 	shutdownMsg *tapchannelmsg.AuxShutdownMsg
 
-	// closeInfo is the close info of the channel, nil until the asset
-	// outputs of the close transaction are built.
-	closeInfo *persistedCloseInfo
+	// closeInfos are the close infos of the channel, one for every set
+	// of asset outputs a close transaction was signed with, empty until
+	// the asset outputs of the first close transaction are built. The
+	// legacy close flow signs a new close transaction for every shutdown
+	// of the peer, and the peer may complete any of them, so every info
+	// is kept until a close transaction confirms.
+	closeInfos []*persistedCloseInfo
 }
 
 // persistedCloseInfo carries the minimum state needed to reconstruct an
@@ -212,6 +216,7 @@ func (s *SQLAuxCloseStore) Delete(ctx context.Context,
 // corrupt row shouldn't be able to wedge a daemon with a multi-gigabyte
 // allocation. The caps are far above any plausible coop close shape.
 const (
+	maxCloseInfoCount    = 64
 	maxVPacketCount      = 64
 	maxVPacketBytes      = 1 << 20 // 1 MiB per packet.
 	maxNoAssetAllocCount = 16
@@ -224,13 +229,13 @@ const (
 
 // File format (all integers big-endian):
 //
-//	uint8   format version (currently 5)
+//	uint8   format version (currently 6)
 //	uint8   hasShutdownMsg (0 or 1)
 //	  if set:
 //	    uint32  length
 //	    bytes   AuxShutdownMsg encoding
-//	uint8   hasCloseInfo (0 or 1)
-//	  if set:
+//	uint32  numCloseInfos
+//	  per closeInfo:
 //	    int64   closeFee
 //	    uint8   supportSTXO (0 or 1)
 //	    uint8   supportSpender (0 or 1, version 3 and up)
@@ -254,12 +259,14 @@ const (
 //	        uint16 pkScript length
 //	        bytes  pkScript
 //
-// Version 2, 3 and 4 blobs hold the close info alone, without the shutdown
-// records, the template ID and the asset outputs, and are still read.
-// Version 3 lacks the split tree flag, and version 2 additionally lacks the
-// spender flag.
+// Version 5 blobs hold a single close info, as a flag followed by the info,
+// after the shutdown records. Version 2, 3 and 4 blobs hold the close info
+// alone, without the shutdown records, the template ID and the asset
+// outputs. Version 3 lacks the split tree flag, and version 2 additionally
+// lacks the spender flag. All of them are still read.
 const (
-	closeInfoFormatVersion          uint8 = 5
+	closeInfoFormatVersion          uint8 = 6
+	closeInfoFormatVersionOneInfo   uint8 = 5
 	closeInfoFormatVersionSplitTree uint8 = 4
 	closeInfoFormatVersionSpender   uint8 = 3
 	closeInfoFormatVersionSTXO      uint8 = 2
@@ -351,15 +358,27 @@ func encodeChanClose(w io.Writer, chanClose *persistedChanClose) error {
 		}
 	}
 
-	if err := writeFlag(w, chanClose.closeInfo != nil); err != nil {
+	if len(chanClose.closeInfos) > maxCloseInfoCount {
+		return fmt.Errorf("close info count %d exceeds cap %d",
+			len(chanClose.closeInfos), maxCloseInfoCount)
+	}
+	if err := binary.Write(
+		w, binary.BigEndian, uint32(len(chanClose.closeInfos)),
+	); err != nil {
 		return err
 	}
-	if chanClose.closeInfo == nil {
-		return nil
+	for _, info := range chanClose.closeInfos {
+		if err := encodeCloseInfo(w, info); err != nil {
+			return err
+		}
 	}
 
-	info := chanClose.closeInfo
-	err = encodeCloseInfoBody(w, info, closeInfoFormatVersion)
+	return nil
+}
+
+// encodeCloseInfo writes a close info the way the current format holds it.
+func encodeCloseInfo(w io.Writer, info *persistedCloseInfo) error {
+	err := encodeCloseInfoBody(w, info, closeInfoFormatVersion)
 	if err != nil {
 		return err
 	}
@@ -368,6 +387,26 @@ func encodeChanClose(w io.Writer, chanClose *persistedChanClose) error {
 	}
 
 	return writeAssetOutputs(w, info.assetOutputs)
+}
+
+// decodeCloseInfo reads a close info written by encodeCloseInfo, in the given
+// format version.
+func decodeCloseInfo(r io.Reader, version uint8) (*persistedCloseInfo,
+	error) {
+
+	info, err := decodeCloseInfoBody(r, version)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.ReadFull(r, info.templateID[:]); err != nil {
+		return nil, err
+	}
+	info.assetOutputs, err = readAssetOutputs(r)
+	if err != nil {
+		return nil, fmt.Errorf("read asset outputs: %w", err)
+	}
+
+	return info, nil
 }
 
 // writeFlag writes a boolean as a single byte.
@@ -391,8 +430,9 @@ func readFlag(r io.Reader) (bool, error) {
 }
 
 // encodeCloseInfoBody writes the fields of a single candidate that are shared
-// between the single candidate (versions 2 to 4) and the list (version 5)
-// formats, in the given format version. The spender flag is only part of the
+// between the formats holding a close info alone (versions 2 to 4) and those
+// holding close infos after the shutdown records (versions 5 and 6), in the
+// given format version. The spender flag is only part of the
 // body from version 3 on, the split tree flag from version 4 on.
 func encodeCloseInfoBody(w io.Writer, info *persistedCloseInfo,
 	version uint8) error {
@@ -557,9 +597,11 @@ func decodeChanClose(r io.Reader) (*persistedChanClose, error) {
 			return nil, err
 		}
 
-		return &persistedChanClose{closeInfo: info}, nil
+		return &persistedChanClose{
+			closeInfos: []*persistedCloseInfo{info},
+		}, nil
 
-	case closeInfoFormatVersion:
+	case closeInfoFormatVersionOneInfo, closeInfoFormatVersion:
 		var chanClose persistedChanClose
 
 		hasShutdown, err := readFlag(r)
@@ -591,26 +633,42 @@ func decodeChanClose(r io.Reader) (*persistedChanClose, error) {
 			chanClose.shutdownMsg = &msg
 		}
 
-		hasCloseInfo, err := readFlag(r)
-		if err != nil {
-			return nil, err
-		}
-		if !hasCloseInfo {
+		// Version 5 holds a single close info behind a flag.
+		if version == closeInfoFormatVersionOneInfo {
+			hasCloseInfo, err := readFlag(r)
+			if err != nil {
+				return nil, err
+			}
+			if !hasCloseInfo {
+				return &chanClose, nil
+			}
+
+			info, err := decodeCloseInfo(r, version)
+			if err != nil {
+				return nil, err
+			}
+			chanClose.closeInfos = []*persistedCloseInfo{info}
+
 			return &chanClose, nil
 		}
 
-		info, err := decodeCloseInfoBody(r, version)
-		if err != nil {
+		var count uint32
+		if err := binary.Read(r, binary.BigEndian, &count); err != nil {
 			return nil, err
 		}
-		if _, err := io.ReadFull(r, info.templateID[:]); err != nil {
-			return nil, err
+		if count > maxCloseInfoCount {
+			return nil, fmt.Errorf("close info count %d exceeds "+
+				"cap %d", count, maxCloseInfoCount)
 		}
-		info.assetOutputs, err = readAssetOutputs(r)
-		if err != nil {
-			return nil, fmt.Errorf("read asset outputs: %w", err)
+		for i := uint32(0); i < count; i++ {
+			info, err := decodeCloseInfo(r, version)
+			if err != nil {
+				return nil, err
+			}
+			chanClose.closeInfos = append(
+				chanClose.closeInfos, info,
+			)
 		}
-		chanClose.closeInfo = info
 
 		return &chanClose, nil
 

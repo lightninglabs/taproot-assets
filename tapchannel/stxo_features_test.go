@@ -215,8 +215,8 @@ func TestDecodeCloseInfoSTXOVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, chanClose.shutdownMsg)
 
-		info := chanClose.closeInfo
-		require.NotNil(t, info)
+		require.Len(t, chanClose.closeInfos, 1)
+		info := chanClose.closeInfos[0]
 		require.Equal(t, int64(12345), info.closeFee)
 		require.Equal(
 			t, STXOFeatures{STXO: supportSTXO}, info.stxoFeatures,
@@ -245,8 +245,8 @@ func TestDecodeCloseInfoSpenderVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, chanClose.shutdownMsg)
 
-	info := chanClose.closeInfo
-	require.NotNil(t, info)
+	require.Len(t, chanClose.closeInfos, 1)
+	info := chanClose.closeInfos[0]
 	require.Equal(t, int64(12345), info.closeFee)
 	require.Equal(
 		t, STXOFeatures{STXO: true, Spender: true}, info.stxoFeatures,

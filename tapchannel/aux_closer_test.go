@@ -148,18 +148,18 @@ func TestCloseProofDeliveryAddrPersisted(t *testing.T) {
 
 		chanPoint := wire.OutPoint{Index: uint32(idx)}
 		err = store.Put(ctx, chanPoint, &persistedChanClose{
-			closeInfo: &persistedCloseInfo{
+			closeInfos: []*persistedCloseInfo{{
 				vPackets:         vPackets,
 				pristineVPackets: vPackets,
-			},
+			}},
 		})
 		require.NoError(t, err)
 
 		saved, err := store.Get(ctx, chanPoint)
 		require.NoError(t, err)
-		require.NotNil(t, saved.closeInfo)
+		require.Len(t, saved.closeInfos, 1)
 
-		info := saved.closeInfo
+		info := saved.closeInfos[0]
 		require.Len(t, info.vPackets, 1)
 		require.Len(t, info.pristineVPackets, 1)
 		for _, vPkt := range []*tappsbt.VPacket{

@@ -597,7 +597,7 @@ func TestShutdownBlobReuse(t *testing.T) {
 	chanClose, err := closeStore.Get(ctx, chanPoint)
 	require.NoError(t, err)
 	require.NotNil(t, chanClose.shutdownMsg)
-	require.Nil(t, chanClose.closeInfo)
+	require.Empty(t, chanClose.closeInfos)
 
 	// A second request, as after a reconnect, returns the same records.
 	records, err = closer.ShutdownBlob(req)
