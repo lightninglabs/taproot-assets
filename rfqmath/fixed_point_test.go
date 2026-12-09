@@ -934,3 +934,40 @@ func TestFixedPoint(t *testing.T) {
 
 	t.Run("within_tolerance", testWithinTolerance)
 }
+
+// TestFixedPointLargeScale ensures that powers of ten are computed exactly at
+// scales whose power of ten does not fit in an int64.
+func TestFixedPointLargeScale(t *testing.T) {
+	t.Parallel()
+
+	tenTo := func(exp uint8) BigInt {
+		return NewBigInt(new(big.Int).Exp(
+			big.NewInt(10), big.NewInt(int64(exp)), nil,
+		))
+	}
+
+	for _, scale := range []uint8{18, 19, 20, 21, 38, 255} {
+		fp := FixedPointFromUint64[BigInt](1, scale)
+		require.True(
+			t, fp.Coefficient.Equals(tenTo(scale)),
+			"scale %d: got %v", scale, fp.Coefficient,
+		)
+		require.Equal(t, uint64(1), fp.ScaleTo(0).ToUint64())
+	}
+
+	// Scaling across a 20-digit gap is exact in both directions.
+	fp := NewBigIntFixedPoint(123, 0)
+	scaledUp := fp.ScaleTo(20)
+	require.True(
+		t, scaledUp.Coefficient.Equals(
+			NewBigIntFromUint64(123).Mul(tenTo(20)),
+		),
+	)
+	require.True(t, scaledUp.ScaleTo(0).Equals(fp))
+
+	// Mul and Div divide out the exact power of ten of the scale.
+	a := FixedPointFromUint64[BigInt](6, 20)
+	b := FixedPointFromUint64[BigInt](3, 20)
+	require.True(t, a.Mul(b).Equals(FixedPointFromUint64[BigInt](18, 20)))
+	require.True(t, a.Div(b).Equals(FixedPointFromUint64[BigInt](2, 20)))
+}

@@ -539,6 +539,27 @@ func (m *requestWireMsgData) Validate() error {
 	return nil
 }
 
+// validateRateScales ensures that no asset rate present in the message has a
+// scale above MaxRateScale.
+func (m *requestWireMsgData) validateRateScales() error {
+	err := lfn.MapOptionZ(m.InAssetRateHint.ValOpt(), validateRateScale)
+	if err != nil {
+		return fmt.Errorf("in-asset rate hint: %w", err)
+	}
+
+	err = lfn.MapOptionZ(m.OutAssetRateHint.ValOpt(), validateRateScale)
+	if err != nil {
+		return fmt.Errorf("out-asset rate hint: %w", err)
+	}
+
+	err = lfn.MapOptionZ(m.AssetRateLimit.ValOpt(), validateRateScale)
+	if err != nil {
+		return fmt.Errorf("asset rate limit: %w", err)
+	}
+
+	return nil
+}
+
 // Encode serializes the requestWireMsgData to the given io.Writer.
 func (m *requestWireMsgData) Encode(w io.Writer) error {
 	// Validate the message before encoding.
@@ -763,6 +784,13 @@ func NewIncomingRequestFromWire(wireMsg WireMessage) (IncomingMsg, error) {
 	}
 
 	if err := msgData.Validate(); err != nil {
+		return nil, fmt.Errorf("unable to validate incoming "+
+			"request: %w", err)
+	}
+
+	// Bound the scale of the peer's rates. This is checked here rather
+	// than in Validate so that it applies to incoming messages only.
+	if err := msgData.validateRateScales(); err != nil {
 		return nil, fmt.Errorf("unable to validate incoming "+
 			"request: %w", err)
 	}

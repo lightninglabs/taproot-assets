@@ -9,6 +9,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/internal/test"
 	"github.com/lightninglabs/taproot-assets/rfqmath"
+	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/routing/route"
 	"github.com/lightningnetwork/lnd/tlv"
 	"github.com/stretchr/testify/require"
@@ -301,4 +302,102 @@ func TestIncomingAcceptPeerBinding(t *testing.T) {
 		require.ErrorContains(tt, err, "does not match original "+
 			"request peer")
 	})
+}
+
+// TestIncomingAcceptRateScale verifies that NewIncomingAcceptFromWire rejects
+// an accept whose asset rate has a scale above MaxRateScale, while the
+// outgoing encoding of such an accept is unaffected.
+func TestIncomingAcceptRateScale(t *testing.T) {
+	t.Parallel()
+
+	peer := route.Vertex{0x01}
+	spec := asset.NewSpecifierFromId(asset.ID{0xAA})
+	expiry := time.Now().Add(time.Hour)
+
+	buyReq, err := NewBuyRequest(
+		peer, spec, 100, fn.None[uint64](),
+		fn.None[rfqmath.BigIntFixedPoint](),
+		fn.None[AssetRate](), "",
+		fn.None[ExecutionPolicy](),
+	)
+	require.NoError(t, err)
+
+	sellReq, err := NewSellRequest(
+		peer, spec, 100_000, fn.None[lnwire.MilliSatoshi](),
+		fn.None[rfqmath.BigIntFixedPoint](),
+		fn.None[AssetRate](), "",
+		fn.None[ExecutionPolicy](),
+		fn.None[lnwire.MilliSatoshi](),
+	)
+	require.NoError(t, err)
+
+	lookup := func(id ID) (OutgoingMsg, bool) {
+		switch id {
+		case buyReq.ID:
+			return buyReq, true
+		case sellReq.ID:
+			return sellReq, true
+		default:
+			return nil, false
+		}
+	}
+
+	// rateAt returns 100k units per BTC expressed at the given scale.
+	rateAt := func(scale uint8) AssetRate {
+		rate := rfqmath.NewBigIntFixedPoint(100_000, 0).ScaleTo(scale)
+		return NewAssetRate(rate, expiry)
+	}
+
+	testCases := []struct {
+		name   string
+		accept OutgoingMsg
+		errStr string
+	}{
+		{
+			name: "buy accept at max scale",
+			accept: NewBuyAcceptFromRequest(
+				*buyReq, rateAt(MaxRateScale),
+				fn.None[uint64](),
+			),
+		},
+		{
+			name: "buy accept above max scale",
+			accept: NewBuyAcceptFromRequest(
+				*buyReq, rateAt(MaxRateScale+1),
+				fn.None[uint64](),
+			),
+			errStr: "in-asset rate: scale 19 exceeds maximum",
+		},
+		{
+			name: "sell accept at max scale",
+			accept: NewSellAcceptFromRequest(
+				*sellReq, rateAt(MaxRateScale),
+				fn.None[uint64](),
+			),
+		},
+		{
+			name: "sell accept above max scale",
+			accept: NewSellAcceptFromRequest(
+				*sellReq, rateAt(MaxRateScale+1),
+				fn.None[uint64](),
+			),
+			errStr: "out-asset rate: scale 19 exceeds maximum",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(tt *testing.T) {
+			// Encoding our own accept is not subject to the bound.
+			wireMsg, err := tc.accept.ToWire()
+			require.NoError(tt, err)
+
+			_, err = NewIncomingAcceptFromWire(wireMsg, lookup)
+			if tc.errStr == "" {
+				require.NoError(tt, err)
+				return
+			}
+
+			require.ErrorContains(tt, err, tc.errStr)
+		})
+	}
 }

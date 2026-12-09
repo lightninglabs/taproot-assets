@@ -188,6 +188,12 @@ const (
 	// MaxOracleMetadataLength is the maximum length of the oracle metadata
 	// field in a quote request message.
 	MaxOracleMetadataLength = 32_768
+
+	// MaxRateScale is the maximum scale of an asset rate accepted in an
+	// incoming quote request or accept message. By convention a rate's
+	// scale equals the asset's decimal display, which is bounded well
+	// below this value.
+	MaxRateScale = 18
 )
 
 // TapMessageTypeBaseOffset is the taproot-assets specific message type
@@ -391,4 +397,15 @@ func (f *TlvFixedPoint) IntoBigIntFixedPoint() rfqmath.BigIntFixedPoint {
 		Coefficient: f.fp.Coefficient,
 		Scale:       f.fp.Scale,
 	}
+}
+
+// validateRateScale returns an error if the scale of the given asset rate
+// exceeds MaxRateScale.
+func validateRateScale(rate TlvFixedPoint) error {
+	if rate.fp.Scale > MaxRateScale {
+		return fmt.Errorf("scale %d exceeds maximum of %d",
+			rate.fp.Scale, MaxRateScale)
+	}
+
+	return nil
 }

@@ -929,3 +929,30 @@ func TestConversionSatsPerAsset(t *testing.T) {
 		)
 	}
 }
+
+// TestConvertRateScaleInvariant ensures that the result of a conversion does
+// not depend on the scale at which an otherwise identical rate is expressed.
+func TestConvertRateScaleInvariant(t *testing.T) {
+	t.Parallel()
+
+	// 100k units per BTC at a scale of 6.
+	rate := NewBigIntFixedPoint(100_000_000_000, 6)
+	amt := lnwire.MilliSatoshi(100_000_000)
+	units := uint64(100)
+
+	for _, scale := range []uint8{6, 18, 19, 20, 21, 30} {
+		scaledRate := rate.ScaleTo(scale)
+		require.Equal(t, 0, scaledRate.Cmp(rate))
+
+		gotUnits := MilliSatoshiToUnits(amt, scaledRate).ScaleTo(0)
+		require.Equal(
+			t, units, gotUnits.ToUint64(), "scale %d", scale,
+		)
+
+		gotMsat, err := UnitsToMilliSatoshi(
+			NewBigIntFixedPoint(units, 0), scaledRate,
+		)
+		require.NoError(t, err)
+		require.Equal(t, amt, gotMsat, "scale %d", scale)
+	}
+}
