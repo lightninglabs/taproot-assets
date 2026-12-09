@@ -369,9 +369,13 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 		htlcTimeout = fn.Some(baseJob.HTLC.Timeout)
 	}
 
+	// We are always verifying the signature of the remote party, which
+	// are for our commitment transaction.
+	const whoseCommit = lntypes.Local
+
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
-		chainParams, chanState, commitTx, baseJob.KeyRing, htlcOutputs,
-		baseJob, htlcTimeout, baseJob.HTLC.HtlcIndex,
+		chainParams, chanState, whoseCommit, commitTx, baseJob.KeyRing,
+		htlcOutputs, baseJob, htlcTimeout, baseJob.HTLC.HtlcIndex,
 	)
 	if err != nil {
 		return fmt.Errorf("error generating second level packets: %w",
@@ -409,10 +413,6 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 		if err != nil {
 			return err
 		}
-
-		// We are always verifying the signature of the remote party,
-		// which are for our commitment transaction.
-		const whoseCommit = lntypes.Local
 
 		htlcScript, err := lnwallet.GenTaprootHtlcScript(
 			baseJob.Incoming, whoseCommit, baseJob.HTLC.Timeout,
@@ -531,18 +531,19 @@ func (s *AuxLeafSigner) generateHtlcSignature(chanState lnwallet.AuxChanState,
 		htlcTimeout = fn.Some(baseJob.HTLC.Timeout)
 	}
 
+	// We are always signing the commitment transaction of the remote party,
+	// which is why we set whoseCommit to remote.
+	const whoseCommit = lntypes.Remote
+
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
-		s.cfg.ChainParams, chanState, commitTx, baseJob.KeyRing,
-		htlcOutputs, baseJob, htlcTimeout, baseJob.HTLC.HtlcIndex,
+		s.cfg.ChainParams, chanState, whoseCommit, commitTx,
+		baseJob.KeyRing, htlcOutputs, baseJob, htlcTimeout,
+		baseJob.HTLC.HtlcIndex,
 	)
 	if err != nil {
 		return lnwallet.AuxSigJobResp{}, fmt.Errorf("error generating "+
 			"second level packets: %w", err)
 	}
-
-	// We are always signing the commitment transaction of the remote party,
-	// which is why we set whoseCommit to remote.
-	const whoseCommit = lntypes.Remote
 
 	htlcScript, err := lnwallet.GenTaprootHtlcScript(
 		baseJob.Incoming, whoseCommit, baseJob.HTLC.Timeout,
@@ -620,14 +621,16 @@ func (s *AuxLeafSigner) generateHtlcSignature(chanState lnwallet.AuxChanState,
 // the commitment transaction. A bool is returned indicating if the HTLC was
 // incoming or outgoing.
 func htlcSecondLevelPacketsFromCommit(chainParams *address.ChainParams,
-	chanState lnwallet.AuxChanState, commitTx *wire.MsgTx,
-	keyRing lnwallet.CommitmentKeyRing, htlcOutputs []*cmsg.AssetOutput,
-	baseJob lnwallet.BaseAuxJob, htlcTimeout fn.Option[uint32],
+	chanState lnwallet.AuxChanState, whoseCommit lntypes.ChannelParty,
+	commitTx *wire.MsgTx, keyRing lnwallet.CommitmentKeyRing,
+	htlcOutputs []*cmsg.AssetOutput, baseJob lnwallet.BaseAuxJob,
+	htlcTimeout fn.Option[uint32],
 	htlcIndex uint64) ([]*tappsbt.VPacket, error) {
 
 	packets, _, err := CreateSecondLevelHtlcPackets(
-		chanState, commitTx, baseJob.HTLC.Amount.ToSatoshis(),
-		keyRing, chainParams, htlcOutputs, htlcTimeout, htlcIndex,
+		chanState, whoseCommit, commitTx,
+		baseJob.HTLC.Amount.ToSatoshis(), keyRing, chainParams,
+		htlcOutputs, htlcTimeout, htlcIndex,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("error creating second level HTLC "+

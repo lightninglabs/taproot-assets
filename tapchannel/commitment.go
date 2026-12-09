@@ -1464,15 +1464,24 @@ func createSecondLevelHtlcAllocations(chanType channeldb.ChannelType,
 // CreateSecondLevelHtlcPackets creates the virtual packets for the second level
 // HTLC.
 func CreateSecondLevelHtlcPackets(chanState lnwallet.AuxChanState,
-	commitTx *wire.MsgTx, htlcAmt btcutil.Amount,
-	keys lnwallet.CommitmentKeyRing, chainParams *address.ChainParams,
-	htlcOutputs []*cmsg.AssetOutput, htlcTimeout fn.Option[uint32],
-	htlcIndex uint64) ([]*tappsbt.VPacket, []*tapsend.Allocation, error) {
+	whoseCommit lntypes.ChannelParty, commitTx *wire.MsgTx,
+	htlcAmt btcutil.Amount, keys lnwallet.CommitmentKeyRing,
+	chainParams *address.ChainParams, htlcOutputs []*cmsg.AssetOutput,
+	htlcTimeout fn.Option[uint32], htlcIndex uint64) ([]*tappsbt.VPacket,
+	[]*tapsend.Allocation, error) {
+
+	// The second-level transaction pays the owner of the commitment, so
+	// the CSV delay must come from the commitment owner's channel config,
+	// mirroring what lnd does for the second-level BTC transactions.
+	csvDelay := uint32(chanState.LocalChanCfg.CsvDelay)
+	if whoseCommit.IsRemote() {
+		csvDelay = uint32(chanState.RemoteChanCfg.CsvDelay)
+	}
 
 	allocations, err := createSecondLevelHtlcAllocations(
 		chanState.ChanType, chanState.IsInitiator,
-		htlcOutputs, htlcAmt, uint32(chanState.LocalChanCfg.CsvDelay),
-		keys, fn.None[uint32](), htlcTimeout, htlcIndex,
+		htlcOutputs, htlcAmt, csvDelay, keys, fn.None[uint32](),
+		htlcTimeout, htlcIndex,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -1517,17 +1526,17 @@ func CreateSecondLevelHtlcPackets(chanState lnwallet.AuxChanState,
 // CreateSecondLevelHtlcTx creates the auxiliary leaf for a successful or timed
 // out second level HTLC transaction.
 func CreateSecondLevelHtlcTx(chanState lnwallet.AuxChanState,
-	commitTx *wire.MsgTx, htlcAmt btcutil.Amount,
-	keys lnwallet.CommitmentKeyRing, chainParams *address.ChainParams,
-	htlcOutputs []*cmsg.AssetOutput, htlcTimeout fn.Option[uint32],
-	htlcIndex uint64, stxoFeatures STXOFeatures) (input.AuxTapLeaf,
-	error) {
+	whoseCommit lntypes.ChannelParty, commitTx *wire.MsgTx,
+	htlcAmt btcutil.Amount, keys lnwallet.CommitmentKeyRing,
+	chainParams *address.ChainParams, htlcOutputs []*cmsg.AssetOutput,
+	htlcTimeout fn.Option[uint32], htlcIndex uint64,
+	stxoFeatures STXOFeatures) (input.AuxTapLeaf, error) {
 
 	none := input.NoneTapLeaf()
 
 	vPackets, allocations, err := CreateSecondLevelHtlcPackets(
-		chanState, commitTx, htlcAmt, keys, chainParams, htlcOutputs,
-		htlcTimeout, htlcIndex,
+		chanState, whoseCommit, commitTx, htlcAmt, keys, chainParams,
+		htlcOutputs, htlcTimeout, htlcIndex,
 	)
 	if err != nil {
 		return none, fmt.Errorf("error creating second level HTLC "+

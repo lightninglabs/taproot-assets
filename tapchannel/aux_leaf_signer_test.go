@@ -677,8 +677,9 @@ func TestVerifyHtlcSignatureMultiAsset(t *testing.T) {
 	// Derive the very same packets that the verification will derive. There
 	// must be one per asset ID.
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
-		testChainParams, chanState, &commitTx, keyRing, htlcOutputs,
-		baseJob, fn.Some(baseJob.HTLC.Timeout), baseJob.HTLC.HtlcIndex,
+		testChainParams, chanState, lntypes.Local, &commitTx, keyRing,
+		htlcOutputs, baseJob, fn.Some(baseJob.HTLC.Timeout),
+		baseJob.HTLC.HtlcIndex,
 	)
 	require.NoError(t, err)
 	require.Len(t, vPackets, len(htlcOutputs))
