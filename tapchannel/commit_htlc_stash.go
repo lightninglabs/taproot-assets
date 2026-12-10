@@ -1,6 +1,7 @@
 package tapchannel
 
 import (
+	"container/list"
 	"sync"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -13,8 +14,9 @@ import (
 // DefaultHtlcStashSize is the default maximum number of commitments the
 // HTLC stash holds. lnd fetches the aux leaves of a commitment right
 // before it asks us to resolve any output of that commitment, so the
-// entries relevant to an ongoing close are always among the most recently
-// written ones.
+// entries relevant to a close are recent when its resolution starts. They
+// are pinned from then on, as the resolution may have to wait for the
+// server to start and for proofs to be fetched before it reads them.
 const DefaultHtlcStashSize = 1024
 
 // HtlcDescriptor describes a single HTLC that was in flight on a
@@ -43,6 +45,15 @@ type commitHtlcs struct {
 	htlcs []HtlcDescriptor
 }
 
+// stashEntry is the stashed HTLC set of the commitment transaction with the
+// given hash.
+type stashEntry struct {
+	commitHtlcs
+
+	// txid is the hash of the commitment transaction.
+	txid chainhash.Hash
+}
+
 // CommitHtlcStash records the HTLC sets of channel commitments, as
 // reported by lnd when it fetches the auxiliary leaves of a commitment.
 // Our own commitment blob only records HTLCs that carry assets, so the
@@ -51,27 +62,36 @@ type commitHtlcs struct {
 type CommitHtlcStash struct {
 	mu sync.Mutex
 
-	// entries maps a commitment transaction hash to its HTLC set.
-	entries map[chainhash.Hash]commitHtlcs
+	// entries maps a commitment transaction hash to its element in order.
+	entries map[chainhash.Hash]*list.Element
 
-	// order holds the entry keys in insertion order, for eviction.
-	order []chainhash.Hash
+	// order holds the entries from the least to the most recently
+	// stashed one, for eviction.
+	order *list.List
 
-	// maxSize is the maximum number of entries held at once.
+	// pinned holds the hashes of the commitment transactions that are
+	// being resolved. Their entries are not evicted.
+	pinned map[chainhash.Hash]struct{}
+
+	// maxSize is the maximum number of entries held at once, unless more
+	// of them are pinned.
 	maxSize int
 }
 
 // NewCommitHtlcStash creates a new stash that holds at most maxSize
-// entries, evicting the oldest ones first.
+// entries, evicting the least recently stashed ones first. Pinned entries
+// are kept beyond that.
 func NewCommitHtlcStash(maxSize int) *CommitHtlcStash {
 	return &CommitHtlcStash{
-		entries: make(map[chainhash.Hash]commitHtlcs),
+		entries: make(map[chainhash.Hash]*list.Element),
+		order:   list.New(),
+		pinned:  make(map[chainhash.Hash]struct{}),
 		maxSize: maxSize,
 	}
 }
 
 // stash records the HTLC set of a commitment under the given transaction
-// hash.
+// hash, as its most recent entry.
 func (s *CommitHtlcStash) stash(txid chainhash.Hash, entry commitHtlcs) {
 	if s == nil {
 		return
@@ -80,16 +100,60 @@ func (s *CommitHtlcStash) stash(txid chainhash.Hash, entry commitHtlcs) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, ok := s.entries[txid]; !ok {
-		s.order = append(s.order, txid)
+	if elem, ok := s.entries[txid]; ok {
+		s.order.Remove(elem)
 	}
-	s.entries[txid] = entry
+	s.entries[txid] = s.order.PushBack(&stashEntry{
+		commitHtlcs: entry,
+		txid:        txid,
+	})
 
-	for len(s.order) > s.maxSize {
-		oldest := s.order[0]
-		s.order = s.order[1:]
-		delete(s.entries, oldest)
+	s.evict()
+}
+
+// evict removes the least recently stashed entries that aren't pinned,
+// until the stash holds at most maxSize entries or only pinned ones besides
+// the most recent one. The caller must hold the mutex.
+func (s *CommitHtlcStash) evict() {
+	elem := s.order.Front()
+	for len(s.entries) > s.maxSize && elem != s.order.Back() {
+		next := elem.Next()
+
+		entry := elem.Value.(*stashEntry)
+		if _, ok := s.pinned[entry.txid]; !ok {
+			s.order.Remove(elem)
+			delete(s.entries, entry.txid)
+		}
+
+		elem = next
 	}
+}
+
+// Pin keeps the entry of the commitment transaction with the given hash,
+// whether it is already stashed or not, until the commitment is released.
+func (s *CommitHtlcStash) Pin(txid chainhash.Hash) {
+	if s == nil {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.pinned[txid] = struct{}{}
+}
+
+// Release makes the entry of the commitment transaction with the given hash
+// subject to eviction again.
+func (s *CommitHtlcStash) Release(txid chainhash.Hash) {
+	if s == nil {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.pinned, txid)
+	s.evict()
 }
 
 // Fetch returns the stashed HTLC set of the commitment transaction with
@@ -104,20 +168,23 @@ func (s *CommitHtlcStash) Fetch(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entry, ok := s.entries[txid]
+	elem, ok := s.entries[txid]
 	if !ok {
 		return lntypes.Local, nil, false
 	}
+
+	entry := elem.Value.(*stashEntry)
 
 	return entry.whoseCommit, entry.htlcs, true
 }
 
 // StashCommitHtlcs records the HTLC set of the given commitment, as
-// reported by lnd from its channel state.
+// reported by lnd from its channel state. A commitment without a custom
+// blob carries no assets, so we never resolve it and don't record it.
 func StashCommitHtlcs(stash *CommitHtlcStash, com channeldb.ChannelCommitment,
 	whoseCommit lntypes.ChannelParty) {
 
-	if com.CommitTx == nil {
+	if com.CommitTx == nil || com.CustomBlob.IsNone() {
 		return
 	}
 
@@ -138,9 +205,15 @@ func StashCommitHtlcs(stash *CommitHtlcStash, com channeldb.ChannelCommitment,
 }
 
 // StashRevokedHtlcs records the HTLC set of the given revoked
-// (remote) commitment, as reported by lnd from its channel state.
+// (remote) commitment, as reported by lnd from its channel state. A
+// commitment without a custom blob carries no assets, so we never resolve
+// it and don't record it.
 func StashRevokedHtlcs(stash *CommitHtlcStash,
 	revocation *channeldb.RevocationLog) {
+
+	if revocation.CustomBlob.ValOpt().IsNone() {
+		return
+	}
 
 	htlcs := make([]HtlcDescriptor, 0, len(revocation.HTLCEntries))
 	for _, entry := range revocation.HTLCEntries {

@@ -1349,7 +1349,8 @@ func TestImportCommitTxBtcOnlyHtlc(t *testing.T) {
 	t.Run("stashed htlc data verifies", func(t *testing.T) {
 		stash := NewCommitHtlcStash(10)
 		StashCommitHtlcs(stash, channeldb.ChannelCommitment{
-			CommitTx: commitTx,
+			CommitTx:   commitTx,
+			CustomBlob: lfn.Some([]byte{1}),
 			Htlcs: []channeldb.HTLC{{
 				RHash:         rHash,
 				RefundTimeout: htlcTimeout,
@@ -1417,14 +1418,15 @@ func TestCommitHtlcStash(t *testing.T) {
 		Incoming:      true,
 		HtlcIndex:     3,
 	}}
+	blob := lfn.Some([]byte{1})
 
 	// A nil stash is a no-op and safe to use.
 	StashCommitHtlcs(nil, channeldb.ChannelCommitment{
-		CommitTx: tx1, Htlcs: htlcs,
+		CommitTx: tx1, CustomBlob: blob, Htlcs: htlcs,
 	}, lntypes.Remote)
 
 	StashCommitHtlcs(stash, channeldb.ChannelCommitment{
-		CommitTx: tx1, Htlcs: htlcs,
+		CommitTx: tx1, CustomBlob: blob, Htlcs: htlcs,
 	}, lntypes.Remote)
 
 	whoseCommit, fetched, ok := stash.Fetch(tx1.TxHash())
@@ -1442,10 +1444,10 @@ func TestCommitHtlcStash(t *testing.T) {
 
 	// The oldest entry is evicted once the stash exceeds its capacity.
 	StashCommitHtlcs(stash, channeldb.ChannelCommitment{
-		CommitTx: tx2,
+		CommitTx: tx2, CustomBlob: blob,
 	}, lntypes.Local)
 	StashCommitHtlcs(stash, channeldb.ChannelCommitment{
-		CommitTx: tx3,
+		CommitTx: tx3, CustomBlob: blob,
 	}, lntypes.Local)
 
 	_, _, ok = stash.Fetch(tx1.TxHash())
@@ -1459,6 +1461,99 @@ func TestCommitHtlcStash(t *testing.T) {
 	StashCommitHtlcs(stash, channeldb.ChannelCommitment{}, lntypes.Local)
 	_, _, ok = stash.Fetch(tx2.TxHash())
 	require.True(t, ok)
+}
+
+// TestCommitHtlcStashEviction tests that the commitment HTLC stash only
+// records commitments that carry assets, evicts the least recently stashed
+// entry first, and keeps pinned entries until they're released.
+func TestCommitHtlcStashEviction(t *testing.T) {
+	t.Parallel()
+
+	txs := make([]*wire.MsgTx, 5)
+	for i := range txs {
+		txs[i] = wire.NewMsgTx(2)
+		txs[i].AddTxIn(&wire.TxIn{
+			PreviousOutPoint: wire.OutPoint{Index: uint32(i)},
+		})
+	}
+
+	stashTx := func(stash *CommitHtlcStash, tx *wire.MsgTx) {
+		StashCommitHtlcs(stash, channeldb.ChannelCommitment{
+			CommitTx: tx, CustomBlob: lfn.Some([]byte{1}),
+		}, lntypes.Local)
+	}
+	stashed := func(stash *CommitHtlcStash, tx *wire.MsgTx) bool {
+		_, _, ok := stash.Fetch(tx.TxHash())
+		return ok
+	}
+
+	t.Run("commitments without assets", func(t *testing.T) {
+		stash := NewCommitHtlcStash(2)
+
+		StashCommitHtlcs(stash, channeldb.ChannelCommitment{
+			CommitTx: txs[0],
+		}, lntypes.Local)
+		require.False(t, stashed(stash, txs[0]))
+
+		revocation := channeldb.NewRevocationLog(
+			0, 1, txs[1].TxHash(), lfn.None[lnwire.MilliSatoshi](),
+			lfn.None[lnwire.MilliSatoshi](), nil,
+			lfn.None[[]byte](),
+		)
+		StashRevokedHtlcs(stash, &revocation)
+		require.False(t, stashed(stash, txs[1]))
+
+		revocation = channeldb.NewRevocationLog(
+			0, 1, txs[1].TxHash(), lfn.None[lnwire.MilliSatoshi](),
+			lfn.None[lnwire.MilliSatoshi](), nil,
+			lfn.Some([]byte{1}),
+		)
+		StashRevokedHtlcs(stash, &revocation)
+		require.True(t, stashed(stash, txs[1]))
+	})
+
+	t.Run("stashing again refreshes an entry", func(t *testing.T) {
+		stash := NewCommitHtlcStash(2)
+
+		stashTx(stash, txs[0])
+		stashTx(stash, txs[1])
+		stashTx(stash, txs[0])
+		stashTx(stash, txs[2])
+
+		require.True(t, stashed(stash, txs[0]))
+		require.False(t, stashed(stash, txs[1]))
+		require.True(t, stashed(stash, txs[2]))
+	})
+
+	t.Run("pinned entries are kept until released", func(t *testing.T) {
+		stash := NewCommitHtlcStash(2)
+
+		// An entry pinned before it is stashed is kept as well.
+		stash.Pin(txs[0].TxHash())
+		stashTx(stash, txs[0])
+		stashTx(stash, txs[1])
+		stash.Pin(txs[1].TxHash())
+
+		// With both entries pinned, the stash holds them and the most
+		// recent other entry.
+		stashTx(stash, txs[2])
+		stashTx(stash, txs[3])
+		require.True(t, stashed(stash, txs[0]))
+		require.True(t, stashed(stash, txs[1]))
+		require.False(t, stashed(stash, txs[2]))
+		require.True(t, stashed(stash, txs[3]))
+
+		// Once released, an entry is evicted as usual.
+		stash.Release(txs[0].TxHash())
+		require.False(t, stashed(stash, txs[0]))
+		require.True(t, stashed(stash, txs[1]))
+		require.True(t, stashed(stash, txs[3]))
+
+		stashTx(stash, txs[4])
+		require.True(t, stashed(stash, txs[1]))
+		require.False(t, stashed(stash, txs[3]))
+		require.True(t, stashed(stash, txs[4]))
+	})
 }
 
 // TestImportCommitTxHtlcVariants tests that plain HTLC outputs get proper
@@ -1580,8 +1675,9 @@ func TestImportCommitTxHtlcVariants(t *testing.T) {
 
 		stash := NewCommitHtlcStash(10)
 		StashCommitHtlcs(stash, channeldb.ChannelCommitment{
-			CommitTx: commitTx,
-			Htlcs:    dbHtlcs,
+			CommitTx:   commitTx,
+			CustomBlob: lfn.Some([]byte{1}),
+			Htlcs:      dbHtlcs,
 		}, whoseCommit)
 
 		req := lnwallet.ResolutionReq{

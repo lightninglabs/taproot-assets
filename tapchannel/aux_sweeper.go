@@ -1375,7 +1375,11 @@ func commitOutputAllocations(req lnwallet.ResolutionReq,
 	// fetches the leaves of the commitment, which always happens before
 	// it asks us to resolve an output of the commitment.
 	whoseCommit, htlcs, ok := stash.Fetch(req.CommitTx.TxHash())
-	if ok {
+	if !ok {
+		log.Warnf("No HTLC set stashed for commit_txid=%v, plain "+
+			"HTLC outputs won't get exclusion proofs",
+			req.CommitTx.TxHash())
+	} else {
 		for _, htlc := range htlcs {
 			htlcScript, err := lnwallet.GenTaprootHtlcScript(
 				htlc.Incoming, whoseCommit, htlc.Timeout,
@@ -2473,6 +2477,10 @@ func (a *AuxSweeper) resolveContract(
 		log.Infof("Commitment commit_txid=%v already imported, "+
 			"skipping", req.CommitTx.TxHash())
 	}
+
+	// With the commitment imported, its HTLC set no longer needs to stay
+	// in the stash.
+	a.cfg.HtlcStash.Release(req.CommitTx.TxHash())
 
 	// If the selected side holds no assets, the output being resolved is
 	// BTC only and there is nothing for us to sweep. The commitment

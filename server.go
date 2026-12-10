@@ -1504,6 +1504,13 @@ func (s *Server) ResolveContract(req lnwl.ResolutionReq) lfn.Result[tlv.Blob] {
 	srvrLog.Tracef("ResolveContract called, req=%v",
 		lnutils.SpewLogClosure(req))
 
+	// The aux sweeper reads the stashed HTLC set of the commitment when
+	// it imports the commitment, which may only happen once we're ready
+	// and proofs were fetched. So we keep it in the stash until then.
+	if req.CommitTx != nil && req.CommitBlob.IsSome() {
+		s.htlcStash.Pin(req.CommitTx.TxHash())
+	}
+
 	if err := s.waitForReady(); err != nil {
 		return lfn.Err[tlv.Blob](err)
 	}
