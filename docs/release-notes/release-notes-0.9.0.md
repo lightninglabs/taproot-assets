@@ -35,6 +35,15 @@
   Once the retention budget is spent the run stops at the page boundary and
   the next round resumes from the persisted cursor.
 
+- [Plain BTC channel requests no longer wait on the aux sweeper's contract
+  resolver](https://github.com/lightninglabs/taproot-assets-private/pull/286). The
+  `ResolveContract`, `DeriveSweepAddr` and `NotifyBroadcast` hooks now answer
+  requests that carry no asset data before handing them to the single
+  resolver goroutine. Previously a proof courier that did not answer during
+  the force close of one asset channel parked that goroutine, and with it
+  every justice transaction and sweep of every other channel of the node,
+  plain BTC channels included.
+
 - [Force closes of asset channels with a plain BTC-only HTLC in flight are
   now resolved](https://github.com/lightninglabs/taproot-assets/pull/2401).
   Importing such a commitment transaction previously failed because no
