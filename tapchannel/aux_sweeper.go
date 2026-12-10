@@ -3301,12 +3301,30 @@ func (a *AuxSweeper) contractResolver() {
 	}
 }
 
+// hasResolutionBlobs returns true if any of the inputs carries a resolution
+// blob, which is only ever the case for an output of an asset channel.
+func hasResolutionBlobs(inputs []input.Input) bool {
+	return fn.Any(inputs, func(i input.Input) bool {
+		return i.ResolutionBlob().IsSome()
+	})
+}
+
 // ResolveContract attempts to obtain a resolution blob for the specified
 // contract.
 func (a *AuxSweeper) ResolveContract(
 	req lnwallet.ResolutionReq) lfn.Result[tlv.Blob] {
 
 	type returnType = tlv.Blob
+
+	// A request without a commit blob belongs to a plain BTC channel, so
+	// there is nothing for us to resolve. We answer it right here instead
+	// of queueing it behind the contract resolver: that goroutine serves
+	// every channel in turn and may be busy fetching proofs for an asset
+	// channel, and the breach arbiter and channel arbitrators of plain
+	// channels must never wait on that.
+	if req.CommitBlob.IsNone() {
+		return lfn.Err[returnType](nil)
+	}
 
 	auxReq := &resolutionReq{
 		req:  req,
@@ -3332,6 +3350,14 @@ func (a *AuxSweeper) DeriveSweepAddr(inputs []input.Input,
 	change lnwallet.AddrWithKey) lfn.Result[sweep.SweepOutput] {
 
 	type returnType = sweep.SweepOutput
+
+	// If none of the inputs carries a resolution blob, then this is a
+	// sweep of plain BTC outputs only and there is no asset output to
+	// add. Answer here so the sweeper never waits on the contract
+	// resolver for a plain channel.
+	if !hasResolutionBlobs(inputs) {
+		return lfn.Err[returnType](nil)
+	}
 
 	auxReq := &sweepAddrReq{
 		inputs: inputs,
@@ -3388,6 +3414,13 @@ func (a *AuxSweeper) ExtraBudgetForInputs(
 func (a *AuxSweeper) NotifyBroadcast(req *sweep.BumpRequest,
 	tx *wire.MsgTx, fee btcutil.Amount,
 	outpointToTxIndex map[wire.OutPoint]int) error {
+
+	// A sweep without any asset inputs has nothing for us to register or
+	// anchor, so we answer here instead of queueing it behind the
+	// contract resolver.
+	if !hasResolutionBlobs(req.Inputs) {
+		return nil
+	}
 
 	auxReq := &broadcastReq{
 		req:               req,
