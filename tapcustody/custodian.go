@@ -1723,6 +1723,13 @@ func (c *Custodian) checkProofAvailable(event *address.Event) (bool, error) {
 		address.StatusTransactionConfirmed,
 	))
 
+	// The proofs of a V2 receive are only imported by receiveProofs,
+	// which first checks that they disclose the full content of the
+	// anchor output.
+	if event.Addr.UsesSendManifests() {
+		return false, nil
+	}
+
 	// We check if the local proof is already available. We check the same
 	// source that would notify us and not the proof archive (which might
 	// be a multi archiver that includes file based storage) to make sure
@@ -1825,6 +1832,17 @@ func (c *Custodian) mapProofToEvent(p proof.Blob) error {
 			EventMatchesProof(matchingEvent, lastProof)
 		if !eventMatches {
 			log.Debugf("Proof doesn't match any events, skipping.")
+			return nil
+		}
+
+		// The proofs of a V2 receive are only imported by
+		// receiveProofs, which first checks that they disclose the
+		// full content of the anchor output. A proof that reaches us
+		// through the local universe is left to that path.
+		if matchingEvent.Addr.UsesSendManifests() {
+			log.Debugf("Leaving proof for V2 receive %v to the "+
+				"proof courier", matchingEvent.Outpoint)
+
 			return nil
 		}
 

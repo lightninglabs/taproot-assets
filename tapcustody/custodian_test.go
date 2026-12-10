@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -922,6 +923,165 @@ func (r *v2Receiver) sendFragment(fragment *proof.SendFragment) {
 	r.server.PublishMessage(r.storeFragment(fragment))
 }
 
+// newUndisclosedTransfer is newTransfer for a transfer whose anchor output
+// also commits to an asset that no proof discloses. The proof file also holds
+// the previous state of the transferred asset, so that the transfer proof can
+// be inserted into the universe.
+func (r *v2Receiver) newUndisclosedTransfer(
+	height uint32) (*proof.SendFragment, *proof.AnnotatedProof) {
+
+	t := r.h.t
+
+	outputIdx, tx := randWalletTx(nil)
+	block := &wire.MsgBlock{
+		Header: wire.BlockHeader{
+			Version:    1,
+			PrevBlock:  test.RandHash(),
+			MerkleRoot: test.RandHash(),
+			Timestamp:  time.Now(),
+		},
+		Transactions: []*wire.MsgTx{{}, tx.Tx},
+	}
+	r.h.chainBridge.SetBlock(block.BlockHash(), block)
+	r.h.chainBridge.SetBlockHeight(block.BlockHash(), height)
+
+	derivationMethod := asset.ScriptKeyDerivationUniquePedersen
+	outScriptKey, err := asset.DeriveUniqueScriptKey(
+		r.addr.ScriptKey, r.genesis.ID(), derivationMethod,
+	)
+	require.NoError(t, err)
+
+	var groupKey *asset.GroupKey
+	if r.addr.GroupKey != nil {
+		groupKey = &asset.GroupKey{GroupPubKey: *r.addr.GroupKey}
+	}
+
+	prevKey := test.RandPubKey(t)
+	prevAsset := asset.Asset{
+		Version:   asset.V0,
+		Genesis:   *r.genesis,
+		Amount:    r.addr.Amount,
+		ScriptKey: asset.NewScriptKey(prevKey),
+		PrevWitnesses: []asset.Witness{{
+			PrevID: &asset.PrevID{},
+		}},
+		GroupKey: groupKey,
+	}
+	prevTx := wire.NewMsgTx(2)
+	prevTx.AddTxIn(&wire.TxIn{PreviousOutPoint: test.RandOp(t)})
+	prevTx.AddTxOut(&wire.TxOut{Value: 1000, PkScript: test.RandBytes(34)})
+	prevProof := proof.Proof{
+		BlockHeader: wire.BlockHeader{
+			Timestamp: time.Unix(rand.Int63(), 0),
+		},
+		BlockHeight: height - 1,
+		AnchorTx:    *prevTx,
+		Asset:       prevAsset,
+		InclusionProof: proof.TaprootProof{
+			InternalKey: test.RandPubKey(t),
+		},
+	}
+
+	// The transfer spends the anchor output of the previous state.
+	prevOp := wire.OutPoint{Hash: prevTx.TxHash()}
+	tx.Tx.TxIn = append(tx.Tx.TxIn, &wire.TxIn{PreviousOutPoint: prevOp})
+
+	a := asset.Asset{
+		Version:   asset.V0,
+		Genesis:   *r.genesis,
+		Amount:    r.addr.Amount,
+		ScriptKey: outScriptKey,
+		PrevWitnesses: []asset.Witness{{
+			PrevID: &asset.PrevID{
+				OutPoint:  prevOp,
+				ID:        r.genesis.ID(),
+				ScriptKey: asset.ToSerialized(prevKey),
+			},
+		}},
+		GroupKey: groupKey,
+	}
+	ac, err := commitment.NewAssetCommitment(&a)
+	require.NoError(t, err)
+	undisclosedAC, err := commitment.NewAssetCommitment(
+		asset.RandAsset(t, asset.Normal),
+	)
+	require.NoError(t, err)
+	tc, err := commitment.NewTapCommitment(nil, ac, undisclosedAC)
+	require.NoError(t, err)
+
+	_, assetProof, err := tc.Proof(
+		a.TapCommitmentKey(), a.AssetCommitmentKey(),
+	)
+	require.NoError(t, err)
+	_, siblingHash, err := commitment.MaybeEncodeTapscriptPreimage(
+		r.addr.TapscriptSibling,
+	)
+	require.NoError(t, err)
+	root := tc.TapscriptRoot(siblingHash)
+	pkScript, err := txscript.PayToTaprootScript(
+		txscript.ComputeTaprootOutputKey(&r.addr.InternalKey, root[:]),
+	)
+	require.NoError(t, err)
+	tx.Tx.TxOut[outputIdx].PkScript = pkScript
+
+	p := proof.Proof{
+		PrevOut:     prevOp,
+		BlockHeader: block.Header,
+		BlockHeight: height,
+		AnchorTx:    *tx.Tx,
+		Asset:       a,
+		InclusionProof: proof.TaprootProof{
+			InternalKey: &r.addr.InternalKey,
+			OutputIndex: uint32(outputIdx),
+			CommitmentProof: &proof.CommitmentProof{
+				Proof: *assetProof,
+			},
+		},
+	}
+	f, err := proof.NewFile(proof.V0, prevProof, p)
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	require.NoError(t, f.Encode(&buf))
+
+	op := wire.OutPoint{Hash: tx.Tx.TxHash(), Index: uint32(outputIdx)}
+	mockProof := &proof.AnnotatedProof{
+		Locator: proof.Locator{
+			AssetID:   fn.Ptr(r.genesis.ID()),
+			GroupKey:  r.addr.GroupKey,
+			ScriptKey: *outScriptKey.PubKey,
+			OutPoint:  &op,
+		},
+		Blob: buf.Bytes(),
+		AssetSnapshot: &proof.AssetSnapshot{
+			Asset:       &a,
+			OutPoint:    op,
+			AnchorTx:    tx.Tx,
+			OutputIndex: uint32(outputIdx),
+			InternalKey: &r.addr.InternalKey,
+			ScriptRoot:  tc,
+		},
+	}
+	err = r.h.courier.DeliverProof(
+		context.Background(), proof.Recipient{}, mockProof, nil,
+	)
+	require.NoError(t, err)
+
+	fragment := &proof.SendFragment{
+		Version:     proof.SendFragmentV1,
+		BlockHeader: block.Header,
+		BlockHeight: height,
+		OutPoint:    op,
+		Outputs: map[asset.ID]proof.SendOutput{
+			r.genesis.ID(): {
+				Amount:           r.addr.Amount,
+				DerivationMethod: derivationMethod,
+			},
+		},
+	}
+
+	return fragment, mockProof
+}
+
 // TestBookAssetSyncer makes sure that addresses can be created for assets
 // not yet known to the address book.
 func TestBookAssetSyncer(t *testing.T) {
@@ -1662,6 +1822,60 @@ func TestV2ProofAmountMismatch(t *testing.T) {
 			return false
 		}
 	}, eventTimeout, testPollInterval)
+
+	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
+}
+
+// TestV2UndisclosedAssetsViaUniverse tests that the custodian neither imports
+// nor completes a V2 receive whose anchor output commits to an undisclosed
+// asset when its proof reaches the local universe after the proof courier
+// path refused it.
+func TestV2UndisclosedAssetsViaUniverse(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	r := newV2Receiver(h)
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	subscriber := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	err := h.c.RegisterSubscriber(subscriber, false, time.Time{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, h.c.RemoveSubscriber(subscriber))
+	})
+
+	fragment, mockProof := r.newUndisclosedTransfer(100)
+	r.sendFragment(fragment)
+
+	require.Eventually(t, func() bool {
+		select {
+		case item := <-subscriber.NewItemCreated.ChanOut():
+			event, ok := item.(*tapcustody.AssetReceiveEvent)
+			if !ok || event.OutPoint != fragment.OutPoint {
+				return false
+			}
+
+			return errors.Is(
+				event.Error, tapcustody.ErrUndisclosedAssets,
+			)
+
+		default:
+			return false
+		}
+	}, eventTimeout, testPollInterval)
+
+	h.addProofFileToMultiverse(mockProof)
+
+	ctxb := context.Background()
+	require.Never(t, func() bool {
+		_, err := h.assetDB.FetchProof(ctxb, mockProof.Locator)
+		return err == nil
+	}, testTimeout, testPollInterval)
 
 	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
 }
