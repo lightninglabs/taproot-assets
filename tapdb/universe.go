@@ -822,8 +822,8 @@ func (b *BaseUniverseTree) UpsertProofLeaf(ctx context.Context,
 		// universeUpsertProofLeaf itself.
 		issuanceProof, res, err := universeUpsertProofLeaf(
 			ctx, dbTx, namespace, b.id.ProofType,
-			b.id.GroupKey, key, leaf, metaReveal,
-			lfn.None[uint32](),
+			b.id.GroupKey, universeLeafKey(b.id, key, leaf), leaf,
+			metaReveal, lfn.None[uint32](),
 		)
 		if err != nil {
 			return fmt.Errorf("failed universe upsert: %w", err)
@@ -1125,6 +1125,21 @@ type universeUpsertResult struct {
 	leafID int64
 }
 
+// universeLeafKey returns the tree key of the given leaf in the given universe.
+// Issuance and transfer universes key a leaf by its asset ID as well as its
+// outpoint and script key. Other universes keep the given key.
+func universeLeafKey(id universe.Identifier, key universe.LeafKey,
+	leaf *universe.Leaf) universe.LeafKey {
+
+	switch id.ProofType {
+	case universe.ProofTypeIssuance, universe.ProofTypeTransfer:
+		return universe.NewAssetLeafKey(key, leaf.Asset.ID())
+
+	default:
+		return key
+	}
+}
+
 // universeUpsertProofLeaf upserts a proof leaf within the universe tree (stored
 // at the proof leaf key). It handles the insertion into the specific universe's
 // SMT and updates the relevant database tables for that universe.
@@ -1204,9 +1219,8 @@ func universeUpsertProofLeaf(ctx context.Context, dbTx BaseUniverseStore,
 
 	case universeRootUpdated:
 		_, err := dbTx.QueryUniverseLeafID(ctx, UniverseLeafIDQuery{
-			Namespace:      namespace,
-			MintingPoint:   mintingPointBytes,
-			ScriptKeyBytes: scriptKeyBytes,
+			Namespace:   namespace,
+			LeafNodeKey: smtKey[:],
 		})
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -1356,10 +1370,42 @@ func (b *BaseUniverseTree) FetchProof(ctx context.Context,
 	return proofs, nil
 }
 
+// leafKeyFilter returns the script key and asset ID that select the leaves
+// matching the given key at its outpoint. Either is nil when the key leaves it
+// open: a key without a script key matches every leaf at its outpoint, and a
+// key without an asset ID matches every leaf at its outpoint and script key.
+func leafKeyFilter(key universe.LeafKey) ([]byte, []byte) {
+	switch key := key.(type) {
+	case universe.BaseLeafKey:
+		if key.ScriptKey == nil {
+			return nil, nil
+		}
+
+		return schnorr.SerializePubKey(key.ScriptKey.PubKey), nil
+
+	case universe.AssetLeafKey:
+		var scriptKey []byte
+		if key.ScriptKey != nil {
+			scriptKey = schnorr.SerializePubKey(
+				key.ScriptKey.PubKey,
+			)
+		}
+
+		return scriptKey, fn.ByteSlice(key.AssetID)
+
+	default:
+		scriptKey := key.LeafScriptKey()
+
+		return schnorr.SerializePubKey(scriptKey.PubKey), nil
+	}
+}
+
 // universeFetchProofLeaf returns proof leaves for the target universe.
 //
 // If the given universe leaf key doesn't have a script key specified, then a
-// proof will be returned for each minting outpoint.
+// proof will be returned for each minting outpoint. A key with a script key
+// but no asset ID must match a single leaf, or ErrAmbiguousLeafKey is
+// returned.
 //
 // NOTE: This function accepts a database transaction and is called when making
 // broader DB updates.
@@ -1371,13 +1417,7 @@ func universeFetchProofLeaf(ctx context.Context,
 
 	// Depending on the universeKey, we'll either be fetching the details of
 	// a specific issuance, or each issuance for that minting outpoint.
-	var targetScriptKey []byte
-	scriptKey, hasScriptKey := universeKey.(universe.BaseLeafKey)
-	if hasScriptKey && scriptKey.ScriptKey != nil {
-		targetScriptKey = schnorr.SerializePubKey(
-			scriptKey.ScriptKey.PubKey,
-		)
-	}
+	targetScriptKey, targetAssetID := leafKeyFilter(universeKey)
 
 	mintingPointBytes, err := encodeOutpoint(universeKey.LeafOutPoint())
 	if err != nil {
@@ -1403,20 +1443,36 @@ func universeFetchProofLeaf(ctx context.Context,
 	// have directly to determine which ones we care about.
 	//
 	// If the script key is blank, then we'll fetch all the leaves in the
-	// tree.
+	// tree. A key without an asset ID can match the leaves of several
+	// assets of a group at one outpoint and script key, and names a
+	// single leaf only if it matches one, so two leaves are enough to
+	// tell.
+	numLimit := noLeavesLimit
+	byLocation := targetScriptKey != nil && targetAssetID == nil
+	if byLocation {
+		numLimit = 2
+	}
 	universeLeaves, err := dbTx.QueryUniverseLeaves(ctx, UniverseLeafQuery{
 		MintingPointBytes: mintingPointBytes,
 		ScriptKeyBytes:    targetScriptKey,
+		AssetID:           targetAssetID,
 		Namespace:         namespace,
-		NumLimit:          noLeavesLimit,
+		NumLimit:          numLimit,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	if len(universeLeaves) == 0 {
+	switch {
+	case len(universeLeaves) == 0:
 		return nil, fmt.Errorf("%w (uni=%v, outpoint=%v, "+
 			"script_key=%x)", universe.ErrNoUniverseProofFound,
+			id.StringForLog(), universeKey.LeafOutPoint().String(),
+			targetScriptKey)
+
+	case byLocation && len(universeLeaves) > 1:
+		return nil, fmt.Errorf("%w (uni=%v, outpoint=%v, "+
+			"script_key=%x)", universe.ErrAmbiguousLeafKey,
 			id.StringForLog(), universeKey.LeafOutPoint().String(),
 			targetScriptKey)
 	}
@@ -1431,13 +1487,20 @@ func universeFetchProofLeaf(ctx context.Context,
 		}
 		scriptKey := asset.NewScriptKey(scriptPub)
 
+		var assetID asset.ID
+		copy(assetID[:], leaf.AssetID)
+
 		// Next, we'll fetch the leaf node from the tree and also obtain
 		// a merkle proof for the leaf alongside it.
-		leafKey := universe.BaseLeafKey{
-			OutPoint:  universeKey.LeafOutPoint(),
-			ScriptKey: &scriptKey,
+		leafKey := universe.AssetLeafKey{
+			BaseLeafKey: universe.BaseLeafKey{
+				OutPoint:  universeKey.LeafOutPoint(),
+				ScriptKey: &scriptKey,
+			},
+			AssetID: assetID,
 		}
-		smtKey := leafKey.UniverseKey()
+		var smtKey [32]byte
+		copy(smtKey[:], leaf.LeafNodeKey)
 		leafProof, err := universeTree.MerkleProof(ctx, smtKey)
 		if err != nil {
 			return err
@@ -1460,7 +1523,7 @@ func universeFetchProofLeaf(ctx context.Context,
 		}
 
 		issuanceProof := &universe.Proof{
-			LeafKey:                universeKey,
+			LeafKey:                leafKey,
 			UniverseRoot:           rootNode,
 			UniverseInclusionProof: leafProof,
 			Leaf: &universe.Leaf{
@@ -1551,10 +1614,16 @@ func mintingKeys(ctx context.Context, dbTx BaseUniverseStore,
 			key.LeafValue, uint64(key.LeafSum),
 		).NodeHash()
 
+		var assetID asset.ID
+		copy(assetID[:], key.AssetID)
+
 		entries = append(entries, universe.LeafEntry{
-			Key: universe.BaseLeafKey{
-				OutPoint:  genPoint,
-				ScriptKey: &scriptKey,
+			Key: universe.AssetLeafKey{
+				BaseLeafKey: universe.BaseLeafKey{
+					OutPoint:  genPoint,
+					ScriptKey: &scriptKey,
+				},
+				AssetID: assetID,
 			},
 			NodeHash: fn.Some(nodeHash),
 		})
@@ -1667,7 +1736,8 @@ func (b *BaseUniverseTree) FetchLeaves(ctx context.Context,
 
 // universeDeleteProofLeaf deletes a single proof leaf from the universe
 // tree. It removes the leaf from the MSSMT and deletes the corresponding
-// universe_leaves row. The new universe root is returned.
+// universe_leaves row. A key without an asset ID must match a single leaf.
+// The new universe root is returned.
 //
 // NOTE: This function accepts a db transaction, as it's used when making
 // broader DB updates.
@@ -1675,34 +1745,62 @@ func universeDeleteProofLeaf(ctx context.Context,
 	dbTx BaseUniverseStore, namespace string,
 	key universe.LeafKey) (mssmt.Node, error) {
 
-	smtKey := key.UniverseKey()
-
-	universeTree := mssmt.NewCompactedTree(
-		newTreeStoreWrapperTx(dbTx, namespace),
-	)
-
-	// Delete the leaf from the MSSMT by inserting an empty leaf.
-	_, err := universeTree.Delete(ctx, smtKey)
-	if err != nil {
-		return nil, fmt.Errorf("unable to delete MSSMT "+
-			"leaf: %w", err)
-	}
-
-	// Delete the corresponding universe_leaves row.
 	mintingPointBytes, err := encodeOutpoint(key.LeafOutPoint())
 	if err != nil {
 		return nil, err
 	}
 
-	scriptKey := key.LeafScriptKey()
-	err = dbTx.DeleteUniverseLeaf(ctx, DeleteUniverseLeafParams{
-		Namespace:      namespace,
-		MintingPoint:   mintingPointBytes,
-		ScriptKeyBytes: schnorr.SerializePubKey(scriptKey.PubKey),
+	// Only leaves the universe holds are deleted, so the tree never
+	// deletes a key it doesn't contain.
+	scriptKeyBytes, assetIDBytes := leafKeyFilter(key)
+	leaves, err := dbTx.QueryUniverseLeaves(ctx, UniverseLeafQuery{
+		MintingPointBytes: mintingPointBytes,
+		ScriptKeyBytes:    scriptKeyBytes,
+		AssetID:           assetIDBytes,
+		Namespace:         namespace,
+		NumLimit:          noLeavesLimit,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("unable to delete universe "+
-			"leaf row: %w", err)
+		return nil, err
+	}
+	switch {
+	case len(leaves) == 0:
+		return nil, fmt.Errorf("%w (namespace=%v, outpoint=%v)",
+			universe.ErrNoUniverseProofFound, namespace,
+			key.LeafOutPoint())
+
+	// A key without an asset ID names a single leaf only if the universe
+	// holds one leaf at its outpoint and script key.
+	case assetIDBytes == nil && len(leaves) > 1:
+		return nil, fmt.Errorf("%w (namespace=%v, outpoint=%v)",
+			universe.ErrAmbiguousLeafKey, namespace,
+			key.LeafOutPoint())
+	}
+
+	universeTree := mssmt.NewCompactedTree(
+		newTreeStoreWrapperTx(dbTx, namespace),
+	)
+
+	for _, leaf := range leaves {
+		var smtKey [32]byte
+		copy(smtKey[:], leaf.LeafNodeKey)
+
+		// Delete the leaf from the MSSMT by inserting an empty leaf.
+		_, err := universeTree.Delete(ctx, smtKey)
+		if err != nil {
+			return nil, fmt.Errorf("unable to delete MSSMT "+
+				"leaf: %w", err)
+		}
+
+		// Delete the corresponding universe_leaves row.
+		err = dbTx.DeleteUniverseLeaf(ctx, DeleteUniverseLeafParams{
+			Namespace:   namespace,
+			LeafNodeKey: leaf.LeafNodeKey,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("unable to delete universe "+
+				"leaf row: %w", err)
+		}
 	}
 
 	// Return the new root after deletion.

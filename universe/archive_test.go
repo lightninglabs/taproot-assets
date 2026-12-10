@@ -939,7 +939,10 @@ func TestStoredPreviousSnapshotConcurrent(t *testing.T) {
 	t.Parallel()
 
 	item := mintTestAsset(t, false)
-	stored := &Proof{Leaf: item.Leaf, LeafKey: item.Key}
+	stored := &Proof{
+		Leaf:    item.Leaf,
+		LeafKey: NewAssetLeafKey(item.Key, item.Leaf.Asset.ID()),
+	}
 	archive := NewArchive(ArchiveConfig{
 		Multiverse: &storedPredecessorMultiverse{stored: stored},
 	})

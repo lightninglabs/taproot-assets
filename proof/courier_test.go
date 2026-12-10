@@ -192,6 +192,8 @@ type recordingCourierServer struct {
 	proofs            [][]byte
 	leaves            map[string][]byte
 	queries           []string
+	insertAssetIDs    [][]byte
+	queryAssetIDs     [][]byte
 	missingProofCode  codes.Code
 	groupInsertErrors []error
 }
@@ -228,6 +230,9 @@ func (s *recordingCourierServer) InsertProof(_ context.Context,
 
 	s.calls = append(s.calls, "insert")
 	s.proofs = append(s.proofs, bytes.Clone(assetProof.AssetLeaf.Proof))
+	s.insertAssetIDs = append(
+		s.insertAssetIDs, assetProof.Key.GetLeafKey().GetAssetId(),
+	)
 	if s.leaves == nil {
 		s.leaves = make(map[string][]byte)
 	}
@@ -262,6 +267,9 @@ func (s *recordingCourierServer) QueryProof(_ context.Context,
 
 	storageKey := rpcUniverseKey(key)
 	s.queries = append(s.queries, storageKey)
+	s.queryAssetIDs = append(
+		s.queryAssetIDs, key.GetLeafKey().GetAssetId(),
+	)
 	storedProof, ok := s.leaves[storageKey]
 	if !ok {
 		missingCode := s.missingProofCode
@@ -588,12 +596,25 @@ func TestUniverseRpcCourierGroupedAssetFallback(t *testing.T) {
 	server.mu.Lock()
 	finalLeafCount := len(server.leaves)
 	finalQueries := append([]string(nil), server.queries...)
+	insertAssetIDs := append([][]byte(nil), server.insertAssetIDs...)
+	queryAssetIDs := append([][]byte(nil), server.queryAssetIDs...)
 	server.mu.Unlock()
 
 	require.Equal(t, 2, finalLeafCount)
 	require.Len(t, finalQueries, 4)
 	require.Contains(t, finalQueries[2], "group:")
 	require.Contains(t, finalQueries[3], "asset:")
+
+	// Every leaf key names its asset, which selects the asset's leaf among
+	// the leaves of other assets of its group at the same outpoint and
+	// script key.
+	assetIDA := proofA.Asset.ID()
+	require.Equal(t, [][]byte{
+		assetIDA[:], assetIDA[:], assetIDB[:], assetIDB[:],
+	}, insertAssetIDs)
+	require.Equal(t, [][]byte{
+		assetIDB[:], assetIDB[:], assetIDB[:], assetIDB[:],
+	}, queryAssetIDs)
 }
 
 // TestFetchProofProvenanceStopsOnContext tests that a provenance walk that

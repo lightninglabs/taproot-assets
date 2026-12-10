@@ -269,6 +269,14 @@
               "SORT_DIRECTION_ASC"
             ],
             "default": "SORT_DIRECTION_DESC"
+          },
+          {
+            "name": "tree_version",
+            "description": "The universe tree version the caller compares against. A server that\nserves tree version 1 rejects requests that don't set it.",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int64"
           }
         ],
         "tags": [
@@ -364,6 +372,14 @@
               "SORT_DIRECTION_ASC"
             ],
             "default": "SORT_DIRECTION_DESC"
+          },
+          {
+            "name": "tree_version",
+            "description": "The universe tree version the caller compares against. A server that\nserves tree version 1 rejects requests that don't set it.",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int64"
           }
         ],
         "tags": [
@@ -462,6 +478,19 @@
           },
           {
             "name": "key.leaf_key.script_key_str",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "key.leaf_key.asset_id",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "byte"
+          },
+          {
+            "name": "key.leaf_key.asset_id_str",
             "in": "query",
             "required": false,
             "type": "string"
@@ -789,6 +818,19 @@
             "required": false,
             "type": "string",
             "format": "byte"
+          },
+          {
+            "name": "leaf_key.asset_id",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "byte"
+          },
+          {
+            "name": "leaf_key.asset_id_str",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -951,6 +993,19 @@
             "required": false,
             "type": "string",
             "format": "byte"
+          },
+          {
+            "name": "leaf_key.asset_id",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "format": "byte"
+          },
+          {
+            "name": "leaf_key.asset_id_str",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -1908,6 +1963,14 @@
             "required": false,
             "type": "integer",
             "format": "int32"
+          },
+          {
+            "name": "tree_version",
+            "description": "The universe tree version the caller compares against. A server that\nserves tree version 1 rejects requests that don't set it.",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int64"
           }
         ],
         "tags": [
@@ -1959,6 +2022,13 @@
                 "script_key_bytes": {
                   "type": "string",
                   "format": "byte"
+                },
+                "asset_id": {
+                  "type": "string",
+                  "format": "byte"
+                },
+                "asset_id_str": {
+                  "type": "string"
                 }
               },
               "description": "The asset key to query for.",
@@ -2056,6 +2126,13 @@
                 "script_key_bytes": {
                   "type": "string",
                   "format": "byte"
+                },
+                "asset_id": {
+                  "type": "string",
+                  "format": "byte"
+                },
+                "asset_id_str": {
+                  "type": "string"
                 }
               },
               "description": "The asset key to query for.",
@@ -2543,6 +2620,13 @@
         },
         "script_key_str": {
           "type": "string"
+        },
+        "asset_id": {
+          "type": "string",
+          "format": "byte"
+        },
+        "asset_id_str": {
+          "type": "string"
         }
       }
     },
@@ -2999,6 +3083,11 @@
           "type": "string",
           "format": "int64",
           "description": "A pseudo-random runtime ID for the current instance of the Universe\nserver, changes with each restart. Mainly used to identify identical\nservers when they are exposed under different hostnames/ports."
+        },
+        "tree_version": {
+          "type": "integer",
+          "format": "int64",
+          "description": "The universe tree version the server serves."
         }
       }
     },

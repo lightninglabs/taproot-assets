@@ -34,6 +34,28 @@ func NewRpcUniverseDiff(tlsPolicy taptls.Policy,
 			"server: %w", err)
 	}
 
+	// Universe trees can only be compared with a server that serves the
+	// same tree version.
+	ctx, cancel := context.WithTimeout(
+		context.Background(), universe.DefaultTimeout,
+	)
+	defer cancel()
+
+	info, err := conn.Info(ctx, &unirpc.InfoRequest{})
+	if err != nil {
+		_ = conn.Close()
+
+		return nil, fmt.Errorf("unable to query universe server "+
+			"info: %w", err)
+	}
+	if info.TreeVersion != universe.TreeVersion {
+		_ = conn.Close()
+
+		return nil, fmt.Errorf("universe server %v serves tree "+
+			"version %d, not %d", serverAddr.HostStr(),
+			info.TreeVersion, universe.TreeVersion)
+	}
+
 	return &RpcUniverseDiff{
 		conn: conn,
 	}, nil
@@ -155,10 +177,11 @@ func (r *RpcUniverseDiff) UniverseLeafKeys(ctx context.Context,
 
 	resp, err := r.conn.AssetLeafKeys(
 		ctx, &unirpc.AssetLeafKeysRequest{
-			Id:        uniID,
-			Direction: taprpc.SortDirection(q.SortDirection),
-			Offset:    q.Offset,
-			Limit:     q.Limit,
+			Id:          uniID,
+			Direction:   taprpc.SortDirection(q.SortDirection),
+			Offset:      q.Offset,
+			Limit:       q.Limit,
+			TreeVersion: universe.TreeVersion,
 		},
 	)
 	if err != nil {
@@ -279,8 +302,9 @@ func (r *RpcUniverseDiff) SyncDelta(ctx context.Context, sinceSeq uint64,
 	pageSize int32) (*universe.DeltaPage, error) {
 
 	resp, err := r.conn.SyncDelta(ctx, &universerpc.SyncDeltaRequest{
-		SinceSeq: sinceSeq,
-		PageSize: pageSize,
+		SinceSeq:    sinceSeq,
+		PageSize:    pageSize,
+		TreeVersion: universe.TreeVersion,
 	})
 	if status.Code(err) == codes.Unimplemented {
 		return nil, universe.ErrDeltaUnsupported

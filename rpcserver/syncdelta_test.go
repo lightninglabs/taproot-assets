@@ -34,6 +34,7 @@ type syncDeltaHarness struct {
 	rpc   *RPCServer
 	fedDB *tapdb.UniverseFederationDB
 	arch  *universe.Archive
+	mv    *tapdb.MultiverseStore
 }
 
 // loadOddBlock loads the shared odd-transaction-count block fixture
@@ -184,9 +185,15 @@ func newSyncDeltaHarness(t *testing.T) *syncDeltaHarness {
 	r.cfg = &tapconfig.Config{
 		DatabaseConfig: &tapconfig.DatabaseConfig{
 			FederationDB: fedDB,
+			TapAddrBook:  tapAddrBook,
 		},
 		UniverseArchive: arch,
-		AddrBook:        addrBook,
+		UniverseFederation: universe.NewFederationEnvoy(
+			universe.FederationConfig{
+				FederationDB: fedDB,
+			},
+		),
+		AddrBook: addrBook,
 	}
 	r.proofQueryRateLimiter = rate.NewLimiter(rate.Inf, 1)
 
@@ -213,6 +220,7 @@ func newSyncDeltaHarness(t *testing.T) *syncDeltaHarness {
 		rpc:   r,
 		fedDB: fedDB,
 		arch:  arch,
+		mv:    mv,
 	}
 }
 
@@ -260,8 +268,9 @@ func TestSyncDelta(t *testing.T) {
 
 	// A single large page returns every exportable leaf.
 	full, err := h.rpc.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
-		SinceSeq: 0,
-		PageSize: 100,
+		SinceSeq:    0,
+		PageSize:    100,
+		TreeVersion: universe.TreeVersion,
 	})
 	require.NoError(t, err)
 	require.Len(t, full.Items, totalLeaves-4)
@@ -320,7 +329,8 @@ func TestSyncDelta(t *testing.T) {
 	// advance it too, so resuming from latest_seq yields nothing new.
 	require.GreaterOrEqual(t, full.LatestSeq, lastSeq)
 	empty, err := h.rpc.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
-		SinceSeq: full.LatestSeq,
+		SinceSeq:    full.LatestSeq,
+		TreeVersion: universe.TreeVersion,
 	})
 	require.NoError(t, err)
 	require.Empty(t, empty.Items)
@@ -333,8 +343,9 @@ func TestSyncDelta(t *testing.T) {
 	)
 	for {
 		page, err := h.rpc.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
-			SinceSeq: cursor,
-			PageSize: 5,
+			SinceSeq:    cursor,
+			PageSize:    5,
+			TreeVersion: universe.TreeVersion,
 		})
 		require.NoError(t, err)
 
@@ -351,12 +362,14 @@ func TestSyncDelta(t *testing.T) {
 
 	// Invalid page sizes are rejected.
 	_, err = h.rpc.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
-		PageSize: -1,
+		PageSize:    -1,
+		TreeVersion: universe.TreeVersion,
 	})
 	require.ErrorContains(t, err, "invalid page size")
 
 	_, err = h.rpc.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
-		PageSize: universe.MaxPageSize + 1,
+		PageSize:    universe.MaxPageSize + 1,
+		TreeVersion: universe.TreeVersion,
 	})
 	require.ErrorContains(t, err, "exceeds maximum")
 }
@@ -378,8 +391,9 @@ func TestSyncDeltaByteBudget(t *testing.T) {
 	// Every page must carry exactly one item: the first item is always
 	// admitted, and any further item would exceed the budget.
 	page, err := h.rpc.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
-		SinceSeq: 0,
-		PageSize: 100,
+		SinceSeq:    0,
+		PageSize:    100,
+		TreeVersion: universe.TreeVersion,
 	})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
@@ -387,8 +401,9 @@ func TestSyncDeltaByteBudget(t *testing.T) {
 	// The cursor points at the single included item, so the next page
 	// resumes right after it.
 	next, err := h.rpc.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
-		SinceSeq: page.LatestSeq,
-		PageSize: 100,
+		SinceSeq:    page.LatestSeq,
+		PageSize:    100,
+		TreeVersion: universe.TreeVersion,
 	})
 	require.NoError(t, err)
 	require.Len(t, next.Items, 1)
@@ -405,8 +420,9 @@ func TestSyncDeltaTailReport(t *testing.T) {
 
 	// Locate the tail by consuming the full delta in one page.
 	full, err := h.rpc.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
-		SinceSeq: 0,
-		PageSize: 100,
+		SinceSeq:    0,
+		PageSize:    100,
+		TreeVersion: universe.TreeVersion,
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, full.Items)
@@ -414,7 +430,8 @@ func TestSyncDeltaTailReport(t *testing.T) {
 
 	// Caught up: the response echoes the cursor.
 	caughtUp, err := h.rpc.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
-		SinceSeq: tail,
+		SinceSeq:    tail,
+		TreeVersion: universe.TreeVersion,
 	})
 	require.NoError(t, err)
 	require.Empty(t, caughtUp.Items)
@@ -423,7 +440,8 @@ func TestSyncDeltaTailReport(t *testing.T) {
 	// Beyond the journal: the response reports the tail, strictly
 	// below the requested cursor.
 	beyond, err := h.rpc.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
-		SinceSeq: tail + 100,
+		SinceSeq:    tail + 100,
+		TreeVersion: universe.TreeVersion,
 	})
 	require.NoError(t, err)
 	require.Empty(t, beyond.Items)

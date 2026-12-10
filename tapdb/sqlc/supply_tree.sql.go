@@ -89,6 +89,7 @@ WHERE
     leaves.leaf_node_namespace = $1 AND
     (leaves.block_height >= $2 OR $2 IS NULL) AND
     (leaves.block_height <= $3 OR $3 IS NULL)
+ORDER BY leaves.id
 `
 
 type QuerySupplyLeavesByHeightParams struct {
@@ -106,6 +107,7 @@ type QuerySupplyLeavesByHeightRow struct {
 	BlockHeight     sql.NullInt32
 }
 
+// Leaves are returned in the order they were stored.
 func (q *Queries) QuerySupplyLeavesByHeight(ctx context.Context, arg QuerySupplyLeavesByHeightParams) ([]QuerySupplyLeavesByHeightRow, error) {
 	rows, err := q.db.QueryContext(ctx, QuerySupplyLeavesByHeight, arg.Namespace, arg.StartHeight, arg.EndHeight)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/wire/v2"
+	"github.com/lightninglabs/taproot-assets/address"
 	"github.com/lightninglabs/taproot-assets/asset"
 	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/mssmt"
@@ -925,6 +926,51 @@ func (b *MultiverseStore) fetchProofLeafSnapshot(ctx context.Context,
 	return proofs, nil
 }
 
+// canonicalUniID resolves the given universe ID to the universe that holds
+// the leaves of its asset. A grouped asset's leaves are held by its group
+// universe, so a grouped asset's ID universe resolves to its group universe.
+func (b *MultiverseStore) canonicalUniID(ctx context.Context,
+	id universe.Identifier) (universe.Identifier, error) {
+
+	if id.GroupKey != nil {
+		return id, nil
+	}
+
+	var (
+		readTx     = NewBaseUniverseReadTx()
+		assetGroup *asset.AssetGroup
+	)
+	dbErr := b.db.ExecTx(ctx, &readTx, func(q BaseMultiverseStore) error {
+		genID, err := q.FetchGenesisIDByAssetID(ctx, id.AssetID[:])
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+
+		case err != nil:
+			return err
+		}
+
+		assetGroup, err = fetchGroupByGenesis(ctx, q, genID)
+		if errors.Is(err, address.ErrAssetGroupUnknown) {
+			return nil
+		}
+
+		return err
+	})
+	if dbErr != nil {
+		return id, dbErr
+	}
+
+	if assetGroup == nil || assetGroup.GroupKey == nil {
+		return id, nil
+	}
+
+	return universe.Identifier{
+		GroupKey:  &assetGroup.GroupPubKey,
+		ProofType: id.ProofType,
+	}, nil
+}
+
 // FetchProof fetches a proof for an asset uniquely identified by the passed
 // Locator. The returned blob contains the encoded full proof file, representing
 // the complete provenance of the asset.
@@ -941,14 +987,20 @@ func (b *MultiverseStore) FetchProof(ctx context.Context,
 	fetchProof := func(ctx context.Context, loc proof.Locator) (proof.Blob,
 		error) {
 
-		uniID := universe.Identifier{
+		uniID, err := b.canonicalUniID(ctx, universe.Identifier{
 			AssetID:   *loc.AssetID,
 			GroupKey:  loc.GroupKey,
 			ProofType: universe.ProofTypeTransfer,
+		})
+		if err != nil {
+			return nil, err
 		}
 		scriptKey := asset.NewScriptKey(&loc.ScriptKey)
-		leafKey := universe.BaseLeafKey{
-			ScriptKey: &scriptKey,
+		leafKey := universe.AssetLeafKey{
+			BaseLeafKey: universe.BaseLeafKey{
+				ScriptKey: &scriptKey,
+			},
+			AssetID: *loc.AssetID,
 		}
 		if loc.OutPoint != nil {
 			leafKey.OutPoint = *loc.OutPoint
@@ -1098,8 +1150,8 @@ func (b *MultiverseStore) UpsertProofLeaf(ctx context.Context,
 		)
 		uniProof, res, err = universeUpsertProofLeaf(
 			ctx, dbTx, id.String(), id.ProofType,
-			id.GroupKey, key, leaf, metaReveal,
-			lfn.None[uint32](),
+			id.GroupKey, universeLeafKey(id, key, leaf), leaf,
+			metaReveal, lfn.None[uint32](),
 		)
 		if err != nil {
 			return fmt.Errorf("failed universe upsert: %w", err)
@@ -1253,11 +1305,14 @@ func (b *MultiverseStore) UpsertProofLeafBatch(ctx context.Context,
 				// start with. The block height is extracted
 				// from the decoded proof by
 				// universeUpsertProofLeaf itself.
+				leafKey := universeLeafKey(
+					item.ID, item.Key, item.Leaf,
+				)
 				uniProof, res, err :=
 					universeUpsertProofLeaf(
 						ctx, store, item.ID.String(),
 						item.ID.ProofType,
-						item.ID.GroupKey, item.Key,
+						item.ID.GroupKey, leafKey,
 						item.Leaf, item.MetaReveal,
 						lfn.None[uint32](),
 					)
@@ -1790,11 +1845,6 @@ func unmarshalLeafDeltaRow(ctx context.Context, q BaseMultiverseStore,
 		return nil, fmt.Errorf("delta row %d: %w", row.Seq, err)
 	}
 
-	leafKey := universe.BaseLeafKey{
-		OutPoint:  genPoint,
-		ScriptKey: &scriptKey,
-	}
-
 	leafAssetGen, err := fetchGenesis(ctx, q, row.AssetGenesisID)
 	if err != nil {
 		return nil, fmt.Errorf("delta row %d: %w", row.Seq, err)
@@ -1810,6 +1860,14 @@ func unmarshalLeafDeltaRow(ctx context.Context, q BaseMultiverseStore,
 	if err != nil {
 		return nil, fmt.Errorf("delta row %d: unable to decode "+
 			"proof: %w", row.Seq, err)
+	}
+
+	leafKey := universe.AssetLeafKey{
+		BaseLeafKey: universe.BaseLeafKey{
+			OutPoint:  genPoint,
+			ScriptKey: &scriptKey,
+		},
+		AssetID: leafAsset.ID(),
 	}
 
 	leaf := &universe.Leaf{
@@ -1867,14 +1925,20 @@ func (b *MultiverseStore) RegisterSubscriber(
 			return fmt.Errorf("missing asset ID")
 		}
 
-		id := universe.Identifier{
+		id, err := b.canonicalUniID(ctx, universe.Identifier{
 			AssetID:   *loc.AssetID,
 			GroupKey:  loc.GroupKey,
 			ProofType: universe.ProofTypeTransfer,
+		})
+		if err != nil {
+			return err
 		}
 		scriptKey := asset.NewScriptKey(&loc.ScriptKey)
-		key := universe.BaseLeafKey{
-			ScriptKey: &scriptKey,
+		key := universe.AssetLeafKey{
+			BaseLeafKey: universe.BaseLeafKey{
+				ScriptKey: &scriptKey,
+			},
+			AssetID: *loc.AssetID,
 		}
 
 		if loc.OutPoint != nil {

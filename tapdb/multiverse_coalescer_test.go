@@ -80,9 +80,12 @@ func insertUniverseLeafOnly(ctx context.Context,
 	)
 	err := multiverse.db.ExecTx(
 		ctx, &writeTx, func(store BaseMultiverseStore) error {
+			leafKey := universeLeafKey(
+				item.ID, item.Key, item.Leaf,
+			)
 			uniProof, _, err := universeUpsertProofLeaf(
 				ctx, store, item.ID.String(),
-				item.ID.ProofType, item.ID.GroupKey, item.Key,
+				item.ID.ProofType, item.ID.GroupKey, leafKey,
 				item.Leaf, item.MetaReveal, lfn.None[uint32](),
 			)
 			if err != nil {

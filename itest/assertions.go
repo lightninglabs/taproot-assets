@@ -1984,7 +1984,8 @@ func AssertUniverseKeysEqual(t *testing.T, uniIDs []*unirpc.ID,
 		aUniKeys, err := a.AssetLeafKeys(
 			context.Background(),
 			&unirpc.AssetLeafKeysRequest{
-				Id: uniID,
+				Id:          uniID,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 		require.NoError(t, err)
@@ -1992,7 +1993,8 @@ func AssertUniverseKeysEqual(t *testing.T, uniIDs []*unirpc.ID,
 		bUniKeys, err := b.AssetLeafKeys(
 			context.Background(),
 			&unirpc.AssetLeafKeysRequest{
-				Id: uniID,
+				Id:          uniID,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 		require.NoError(t, err)

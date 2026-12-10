@@ -909,3 +909,40 @@ func TestQuerySupplyLeavesByHeightDirectZeroHeights(t *testing.T) {
 
 	require.NoError(t, err)
 }
+
+// TestFetchSupplyLeavesInsertionOrder tests that supply leaves are fetched in
+// the order they were stored.
+func TestFetchSupplyLeavesInsertionOrder(t *testing.T) {
+	t.Parallel()
+
+	supplyStore, spec, _ := setupSupplyTreeTestForProps(t)
+	ctxb := context.Background()
+	assetID := spec.UnwrapIdToPtr()
+
+	const numLeaves = 8
+	var expectedHeights []uint32
+	for height := uint32(1); height <= numLeaves; height++ {
+		ignoreEvent := createIgnoreEventWithHeight(
+			t, *assetID, supplyStore.db, height,
+		)
+		_, err := supplyStore.ApplySupplyUpdates(
+			ctxb, spec, []supplycommit.SupplyUpdateEvent{
+				ignoreEvent,
+			},
+		)
+		require.NoError(t, err)
+
+		expectedHeights = append(expectedHeights, height)
+	}
+
+	leaves, err := supplyStore.FetchSupplyLeavesByHeight(
+		ctxb, spec, 0, numLeaves,
+	).Unpack()
+	require.NoError(t, err)
+
+	var heights []uint32
+	for _, leaf := range leaves.IgnoreLeafEntries {
+		heights = append(heights, leaf.BlockHeight())
+	}
+	require.Equal(t, expectedHeights, heights)
+}

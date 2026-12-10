@@ -13,6 +13,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/taprpc"
 	"github.com/lightninglabs/taproot-assets/taprpc/mintrpc"
 	unirpc "github.com/lightninglabs/taproot-assets/taprpc/universerpc"
+	"github.com/lightninglabs/taproot-assets/universe"
 	"github.com/stretchr/testify/require"
 )
 
@@ -259,9 +260,10 @@ func fetchAllLeafKeys(alice commands.RpcClientsBundle,
 	for {
 		resp, err := alice.AssetLeafKeys(
 			context.Background(), &unirpc.AssetLeafKeysRequest{
-				Id:     id,
-				Offset: offset,
-				Limit:  testPageSize,
+				Id:          id,
+				Offset:      offset,
+				Limit:       testPageSize,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 		if err != nil {

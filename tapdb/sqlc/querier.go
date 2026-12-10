@@ -109,6 +109,7 @@ type Querier interface {
 	DeleteFederationProofSyncLog(ctx context.Context, arg DeleteFederationProofSyncLogParams) error
 	DeleteManagedUTXO(ctx context.Context, outpoint []byte) error
 	DeleteMultiverseLeaf(ctx context.Context, arg DeleteMultiverseLeafParams) error
+	DeleteMultiverseLeaves(ctx context.Context, namespace string) error
 	DeleteMultiverseRoot(ctx context.Context, namespaceRoot string) error
 	DeleteNode(ctx context.Context, arg DeleteNodeParams) (int64, error)
 	// The passive re-anchor records pointing at one asset row.
@@ -145,12 +146,14 @@ type Querier interface {
 	DeleteUTXOLease(ctx context.Context, outpoint []byte) error
 	DeleteUniverseEvents(ctx context.Context, namespaceRoot string) error
 	DeleteUniverseLeaf(ctx context.Context, arg DeleteUniverseLeafParams) error
+	DeleteUniverseLeafByID(ctx context.Context, id int64) error
 	DeleteUniverseLeaves(ctx context.Context, namespace string) error
 	DeleteUniverseRoot(ctx context.Context, namespaceRoot string) error
 	DeleteUniverseServer(ctx context.Context, arg DeleteUniverseServerParams) error
 	DeleteUniverseSupplyLeaf(ctx context.Context, arg DeleteUniverseSupplyLeafParams) error
 	DeleteUniverseSupplyLeaves(ctx context.Context, namespaceRoot string) error
 	DeleteUniverseSupplyRoot(ctx context.Context, namespaceRoot string) error
+	DeleteUniverseSyncConfig(ctx context.Context, namespace string) (int64, error)
 	FetchActiveRfqPolicies(ctx context.Context, minExpiry int64) ([]RfqPolicy, error)
 	FetchAddrEvent(ctx context.Context, id int64) (FetchAddrEventRow, error)
 	FetchAddrEventByAddrKeyAndOutpoint(ctx context.Context, arg FetchAddrEventByAddrKeyAndOutpointParams) (FetchAddrEventByAddrKeyAndOutpointRow, error)
@@ -297,7 +300,12 @@ type Querier interface {
 	// can never observe a seq while a lower unserved seq is still
 	// uncommitted.
 	FetchUniverseLeavesSince(ctx context.Context, arg FetchUniverseLeavesSinceParams) ([]FetchUniverseLeavesSinceRow, error)
+	FetchUniverseLeavesToRekey(ctx context.Context, arg FetchUniverseLeavesToRekeyParams) ([]FetchUniverseLeavesToRekeyRow, error)
 	FetchUniverseRoot(ctx context.Context, namespace string) (FetchUniverseRootRow, error)
+	// The queries below serve the programmatic migration that keys universe leaves
+	// by asset ID. They are kept apart from the live queries so that changes to
+	// those can't change what the migration does.
+	FetchUniverseRootsToRekey(ctx context.Context) ([]UniverseRoot, error)
 	FetchUniverseSupplyRoot(ctx context.Context, namespaceRoot string) (FetchUniverseSupplyRootRow, error)
 	FetchUnknownTypeScriptKeys(ctx context.Context) ([]FetchUnknownTypeScriptKeysRow, error)
 	// Fetch unspent supply pre-commitment outputs. Each pre-commitment output
@@ -410,6 +418,7 @@ type Querier interface {
 	// abandonment of a sibling sharing an input cannot revive it.
 	MarkTransferSuperseded(ctx context.Context, transferID int64) error
 	MaxUniverseLeafJournalSeq(ctx context.Context) (int64, error)
+	MoveUniverseEvents(ctx context.Context, arg MoveUniverseEventsParams) error
 	NewMintingBatch(ctx context.Context, arg NewMintingBatchParams) error
 	// Classify local subsystem state staked on one proof transition. Mint and
 	// porter rows require their own compensation. An address-event reference is
@@ -477,6 +486,7 @@ type Querier interface {
 	QuerySupplyCommitmentBySpentOutpoint(ctx context.Context, arg QuerySupplyCommitmentBySpentOutpointParams) (QuerySupplyCommitmentBySpentOutpointRow, error)
 	QuerySupplyCommitmentByTxid(ctx context.Context, arg QuerySupplyCommitmentByTxidParams) (SupplyCommitment, error)
 	QuerySupplyCommitmentOutpoint(ctx context.Context, commitID int64) (QuerySupplyCommitmentOutpointRow, error)
+	// Leaves are returned in the order they were stored.
 	QuerySupplyLeavesByHeight(ctx context.Context, arg QuerySupplyLeavesByHeightParams) ([]QuerySupplyLeavesByHeightRow, error)
 	QuerySupplyUpdateEvents(ctx context.Context, transitionID sql.NullInt64) ([]QuerySupplyUpdateEventsRow, error)
 	// TODO(roasbeef): use the universe id instead for the grouping? so namespace
@@ -490,6 +500,7 @@ type Querier interface {
 	ReAnchorPassiveAssets(ctx context.Context, arg ReAnchorPassiveAssetsParams) error
 	RecordReorgDeliveryFailure(ctx context.Context, arg RecordReorgDeliveryFailureParams) error
 	RecordReorgEffectFailure(ctx context.Context, arg RecordReorgEffectFailureParams) error
+	RenameTreeNamespace(ctx context.Context, arg RenameTreeNamespaceParams) error
 	// The receive-side inverse of event completion: the anchor
 	// transaction the events were keyed to was decided against by the
 	// chain, so the events return to the given (pre-completion) status.
@@ -595,6 +606,7 @@ type Querier interface {
 	UnsweepManagedUTXOsByTxid(ctx context.Context, txid []byte) error
 	UpdateBatchGenesisTx(ctx context.Context, arg UpdateBatchGenesisTxParams) error
 	UpdateMintingBatchState(ctx context.Context, arg UpdateMintingBatchStateParams) error
+	UpdateRekeyedUniverseLeaf(ctx context.Context, arg UpdateRekeyedUniverseLeafParams) error
 	// The first certified foreclosure freezes the edge: certification is
 	// act-final, so later stagings — fresher parent forms, off-chain
 	// flips — must not displace evidence the notifier certified, lest

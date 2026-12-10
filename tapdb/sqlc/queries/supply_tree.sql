@@ -60,7 +60,9 @@ JOIN genesis_info_view AS gen
 WHERE
     leaves.leaf_node_namespace = @namespace AND
     (leaves.block_height >= sqlc.narg('start_height') OR sqlc.narg('start_height') IS NULL) AND
-    (leaves.block_height <= sqlc.narg('end_height') OR sqlc.narg('end_height') IS NULL);
+    (leaves.block_height <= sqlc.narg('end_height') OR sqlc.narg('end_height') IS NULL)
+-- Leaves are returned in the order they were stored.
+ORDER BY leaves.id;
 
 -- name: DeleteUniverseSupplyLeaves :exec
 DELETE FROM universe_supply_leaves

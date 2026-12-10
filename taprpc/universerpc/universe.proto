@@ -368,6 +368,16 @@ message AssetKey {
 
         string script_key_str = 4;
     }
+
+    // The ID of the asset, either as raw bytes or as a hex encoded string.
+    // Universe leaves are keyed by outpoint, script key and asset ID. A query
+    // that omits the asset ID names a leaf only if it's the only leaf at the
+    // outpoint and script key.
+    oneof asset {
+        bytes asset_id = 5;
+
+        string asset_id_str = 6;
+    }
 }
 
 message AssetLeafKeysRequest {
@@ -382,6 +392,10 @@ message AssetLeafKeysRequest {
 
     // The direction of the page.
     taprpc.SortDirection direction = 4;
+
+    // The universe tree version the caller compares against. A server that
+    // serves tree version 1 rejects requests that don't set it.
+    uint32 tree_version = 5;
 }
 
 message AssetLeavesRequest {
@@ -526,6 +540,9 @@ message InfoResponse {
     // server, changes with each restart. Mainly used to identify identical
     // servers when they are exposed under different hostnames/ports.
     int64 runtime_id = 1;
+
+    // The universe tree version the server serves.
+    uint32 tree_version = 2;
 }
 
 enum UniverseSyncMode {
@@ -586,6 +603,10 @@ message SyncDeltaRequest {
     // response returns fewer items than requested and latest_seq stops
     // advancing.
     int32 page_size = 2;
+
+    // The universe tree version the caller compares against. A server that
+    // serves tree version 1 rejects requests that don't set it.
+    uint32 tree_version = 3;
 }
 
 message SyncDeltaItem {

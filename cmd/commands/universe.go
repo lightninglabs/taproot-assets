@@ -374,9 +374,10 @@ func universeKeys(ctx *cli.Context) error {
 	for {
 		tempKeys, err := client.AssetLeafKeys(
 			ctxc, &unirpc.AssetLeafKeysRequest{
-				Id:     universeID,
-				Offset: int32(offset),
-				Limit:  universe.RequestPageSize,
+				Id:          universeID,
+				Offset:      int32(offset),
+				Limit:       universe.RequestPageSize,
+				TreeVersion: universe.TreeVersion,
 			},
 		)
 

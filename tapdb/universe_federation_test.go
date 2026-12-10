@@ -387,11 +387,12 @@ func assertProofSyncLogLeafKey(t *testing.T, actualLeafKey universe.LeafKey,
 	// We can safely ignore the tweaked script key as it is the derivation
 	// information for the script key. It is only ever known to the owner of
 	// the asset and is never serialized in a proof
-	baseKey, ok := actualLeafKey.(universe.BaseLeafKey)
+	assetKey, ok := actualLeafKey.(universe.AssetLeafKey)
 	require.True(t, ok)
-	baseKey.ScriptKey.TweakedScriptKey = nil
-	actualLeafKey = baseKey
-	require.Equal(t, actualLeafKey, logLeafKey)
+	scriptKey := *assetKey.ScriptKey
+	scriptKey.TweakedScriptKey = nil
+	assetKey.ScriptKey = &scriptKey
+	require.Equal(t, assetKey, logLeafKey)
 }
 
 // assertProofSyncLogLeaf asserts that a leaf derived from a proof sync log
