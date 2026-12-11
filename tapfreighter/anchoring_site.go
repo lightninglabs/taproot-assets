@@ -418,6 +418,22 @@ func (p *ChainPorter) OnAnchoringDelivered(id tapreorg.AnchoringID,
 	}
 
 	p.waiters.Nudge(id)
+
+	if p.cfg.ExportLog == nil {
+		return
+	}
+
+	// If a transfer confirmed while no parcel driver was active (for
+	// example, after an ambiguous broadcast timeout where the transaction
+	// still propagated), notify the broadcast loop to resume proof archive
+	// import and courier delivery without waiting for a restart.
+	switch phase.(type) {
+	case tapreorg.Witnessed, tapreorg.Buried:
+		select {
+		case p.deliveredAnchorings <- id:
+		default:
+		}
+	}
 }
 
 // AnchoringSite returns the porter's site implementation, for

@@ -145,6 +145,7 @@ type AssetTransfer struct {
 	SkipAnchorTxBroadcast bool
 	Superseded            bool
 	Abandoned             bool
+	BroadcastAt           sql.NullInt64
 }
 
 type AssetTransferInput struct {

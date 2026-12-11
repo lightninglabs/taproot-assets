@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -161,6 +162,19 @@ var (
 	ErrMatchingAssetsNotFound = fmt.Errorf("failed to find coin(s) that " +
 		"satisfy given constraints; if previous transfers are un-" +
 		"confirmed, wait for them to confirm before trying again")
+
+	// ErrTransferNotFound is returned when a transfer lookup by anchor
+	// transaction ID finds no matching record.
+	ErrTransferNotFound = errors.New("transfer not found")
+
+	// ErrTransferAbandoned is returned when a transfer has been permanently
+	// abandoned by the re-org watcher after a buried conflicting spend or
+	// parent foreclosure.
+	ErrTransferAbandoned = errors.New("transfer has been abandoned")
+
+	// ErrTransferSuperseded is returned when a transfer has been superseded
+	// by a conflicting confirmed transfer.
+	ErrTransferSuperseded = errors.New("transfer has been superseded")
 )
 
 // CoinLister attracts over the coin selection process needed to be
@@ -584,6 +598,20 @@ type OutboundParcel struct {
 	// broadcast should be skipped. Useful when an external system handles
 	// broadcasting, such as in custom transaction packaging workflows.
 	SkipAnchorTxBroadcast bool
+
+	// BroadcastAt records the time at which the anchor transaction was
+	// durably published to the network. None means the anchor has not yet
+	// been broadcast by this daemon (including when SkipAnchorTxBroadcast
+	// is set).
+	BroadcastAt fn.Option[time.Time]
+
+	// Superseded indicates that a conflicting transfer has confirmed
+	// on-chain, or that this transfer has been abandoned.
+	Superseded bool
+
+	// Abandoned indicates that this transfer is permanently dead and can
+	// never confirm.
+	Abandoned bool
 }
 
 // Copy creates a deep copy of the OutboundParcel.
@@ -598,6 +626,9 @@ func (o *OutboundParcel) Copy() *OutboundParcel {
 		ZeroValueInputs:       fn.CopySlice(o.ZeroValueInputs),
 		Label:                 o.Label,
 		SkipAnchorTxBroadcast: o.SkipAnchorTxBroadcast,
+		BroadcastAt:           o.BroadcastAt,
+		Superseded:            o.Superseded,
+		Abandoned:             o.Abandoned,
 	}
 
 	newParcel.PassiveAssets = make(
@@ -678,6 +709,28 @@ type AssetConfirmEvent struct {
 	ZeroValueInputs []*ZeroValueInput
 }
 
+// TransferBroadcastState summarizes the durable publication and lifecycle state
+// of a stored transfer.
+type TransferBroadcastState struct {
+	// BroadcastAt is set once the anchor transaction has been successfully
+	// published to the network.
+	BroadcastAt fn.Option[time.Time]
+
+	// SkipAnchorTxBroadcast indicates an external system owns broadcast.
+	SkipAnchorTxBroadcast bool
+
+	// Confirmed is true if the anchor transaction has a recorded block
+	// hash.
+	Confirmed bool
+
+	// Superseded is true if a rival transfer confirmed on-chain or this
+	// transfer was abandoned.
+	Superseded bool
+
+	// Abandoned is true if this transfer is permanently dead.
+	Abandoned bool
+}
+
 // ExportLog is used to track the state of outbound Taproot Asset parcels
 // (batched spends). This log is used by the ChainPorter to read parcels
 // back and to record proof delivery. The writes that stake a parcel and
@@ -688,6 +741,21 @@ type ExportLog interface {
 	// finalized. This can be used to query the set of unconfirmed
 	// transactions for re-broadcast.
 	PendingParcels(context.Context) ([]*OutboundParcel, error)
+
+	// UnbroadcastParcels returns pending, self-published parcels whose
+	// anchor transaction has not yet been durably broadcast and has neither
+	// confirmed nor been superseded or abandoned.
+	UnbroadcastParcels(context.Context) ([]*OutboundParcel, error)
+
+	// FetchTransferState returns the durable broadcast and lifecycle state
+	// of the transfer with the given anchor txid, or ErrTransferNotFound.
+	FetchTransferState(ctx context.Context,
+		anchorTxid chainhash.Hash) (TransferBroadcastState, error)
+
+	// MarkTransferBroadcast records the first time a transfer's anchor
+	// transaction was successfully published to the network.
+	MarkTransferBroadcast(ctx context.Context, anchorTxid chainhash.Hash,
+		broadcastAt time.Time) error
 
 	// ConfirmProofDelivery marks a transfer output proof as successfully
 	// transferred.
@@ -744,6 +812,11 @@ type Porter interface {
 	QueryParcels(ctx context.Context,
 		anchorTxHash fn.Option[chainhash.Hash], pending bool,
 	) ([]*OutboundParcel, error)
+
+	// EnsureBroadcast ensures that the given recorded parcel has been
+	// broadcast if it still requires publication, or returns an error if
+	// the transfer has been abandoned, superseded, or fails to publish.
+	EnsureBroadcast(ctx context.Context, parcel *OutboundParcel) error
 
 	// Start signals that the asset minter should being operations.
 	Start() error
