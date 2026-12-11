@@ -21,6 +21,11 @@
 
 # Bug Fixes
 
+- [Browser mailbox clients can now complete WebSocket
+  authentication](https://github.com/lightninglabs/taproot-assets/pull/2404).
+  The REST proxy keeps the receive request open so clients can answer the
+  server's challenge on the same connection.
+
 - [Force closes of asset channels with a plain BTC-only HTLC in flight are
   now resolved](https://github.com/lightninglabs/taproot-assets/pull/2401).
   Importing such a commitment transaction previously failed because no

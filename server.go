@@ -790,9 +790,8 @@ func startRestProxy(cfg *tapconfig.Config, rpcServer *rpcserver.RPCServer,
 	}
 
 	// Wrap the default grpc-gateway handler with the WebSocket handler.
-	restHandler := lnrpc.NewWebSocketProxy(
-		mux, rpcsLog, cfg.WSPingInterval, cfg.WSPongWait,
-		nil,
+	restHandler := newRESTHandler(
+		mux, cfg.WSPingInterval, cfg.WSPongWait,
 	)
 
 	// Use a WaitGroup so we can be sure the instructions on how to input the
