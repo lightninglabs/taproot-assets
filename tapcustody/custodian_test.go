@@ -667,9 +667,10 @@ func insertAssetInfo(t *testing.T, ctx context.Context, quit <-chan struct{},
 					ctx, newAsset.Genesis,
 					newAsset.GroupKey,
 				)
-				require.NoError(t, err)
-
-			default:
+				if err != nil {
+					t.Errorf("unable to insert asset "+
+						"genesis: %v", err)
+				}
 			}
 		}
 	}()
