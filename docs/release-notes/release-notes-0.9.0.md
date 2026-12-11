@@ -21,6 +21,13 @@
 
 # Bug Fixes
 
+- [The authmailbox authentication handshake no longer accepts an `Init`
+  message pipelined right after a valid
+  `AuthSig`](https://github.com/lightninglabs/taproot-assets-private/pull/58).
+  Such a message could previously rebind the stream to a different receiver
+  key before the server processed the successful authentication, letting a
+  client subscribe to another receiver's messages.
+
 - [Delta sync now bounds how much raw proof data a single run holds in
   memory](https://github.com/lightninglabs/taproot-assets/pull/2412). A
   federation server that keeps serving full pages of valid leaves could
@@ -701,4 +708,5 @@
 
 # Contributors (Alphabetical Order)
 
+* George Tsagkarelis
 * Vandit Singh

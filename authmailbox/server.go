@@ -430,7 +430,6 @@ func (s *Server) handleStream(ctx context.Context,
 		// Authentication was successful, we can now start sending
 		// messages to the client.
 		case <-stream.authSuccessChan:
-			stream.isAuthenticated.Store(true)
 			// authSuccessChan fires once per stream.
 			//nolint:fatcontext
 			ctx = btclog.WithCtx(ctx, btclog.Hex(
@@ -692,6 +691,12 @@ func handleAuthMessage(ctx context.Context, signer lndclient.SignerClient,
 			return fmt.Errorf("signature not valid for public "+
 				"key %x", pubKey[:])
 		}
+
+		// Mark the stream as authenticated synchronously, before
+		// signaling handleStream. Otherwise a pipelined Init message
+		// could overwrite the receiver ID and filter before
+		// handleStream processes the auth success signal.
+		stream.isAuthenticated.Store(true)
 
 		// Signal handleStream to complete registration
 		// and send AuthSuccess to the client.

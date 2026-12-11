@@ -2,6 +2,7 @@ package authmailbox
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	mboxrpc "github.com/lightninglabs/taproot-assets/taprpc/authmailboxrpc"
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // TestCleanupSpentOutpoints verifies that cleanupSpentOutpoints deletes
@@ -543,4 +546,195 @@ func TestSlowSubscriberEviction(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond,
 		"healthy subscriber received %d / %d messages",
 		healthyReceived.Load(), totalPublishes)
+}
+
+// mockAuthStream is a minimal serverStream implementation that records sent
+// messages, for testing handleAuthMessage without a live gRPC connection.
+type mockAuthStream struct {
+	grpc.ServerStream
+	sent []*toClientMsg
+}
+
+func (m *mockAuthStream) Send(msg *toClientMsg) error {
+	m.sent = append(m.sent, msg)
+	return nil
+}
+
+func (m *mockAuthStream) Recv() (*toServerMsg, error) {
+	return nil, fmt.Errorf("not implemented")
+}
+
+// TestAuthInitAfterAuthSigRejected verifies that an Init message pipelined
+// after a valid AuthSig cannot overwrite the stream's receiver ID and filter
+// before handleStream processes the auth success signal. Before the fix, the
+// Init branch only checked isAuthenticated, which stays false until
+// handleStream runs, so a second Init could rebind the stream to a different
+// receiver.
+func TestAuthInitAfterAuthSigRejected(t *testing.T) {
+	t.Parallel()
+
+	signer := lndmock.NewMockSigner()
+	signer.Signature = test.RandBytes(schnorr.SignatureSize)
+
+	stream, err := newMailboxStream(1, make(chan struct{}))
+	require.NoError(t, err)
+
+	grpcStream := &mockAuthStream{}
+	ctx := context.Background()
+
+	receiverA := test.RandPubKey(t)
+	receiverB := test.RandPubKey(t)
+
+	// Step 1: Init for receiver A.
+	err = handleAuthMessage(ctx, signer, &toServerMsg{
+		RequestType: &reqTypeInit{
+			Init: &mboxrpc.InitReceive{
+				ReceiverId: receiverA.SerializeCompressed(),
+			},
+		},
+	}, grpcStream, stream)
+	require.NoError(t, err)
+
+	stream.RLock()
+	require.True(t, stream.receiverID.IsEqual(receiverA))
+	stream.RUnlock()
+
+	// Step 2: valid AuthSig for receiver A. The auth success signal is
+	// buffered, so handleStream has not necessarily processed it yet.
+	err = handleAuthMessage(ctx, signer, &toServerMsg{
+		RequestType: &reqTypeAuthSig{
+			AuthSig: &mboxrpc.AuthSignature{
+				Signature: signer.Signature,
+			},
+		},
+	}, grpcStream, stream)
+	require.NoError(t, err)
+
+	// Step 3: pipelined Init for receiver B, arriving before handleStream
+	// was scheduled. This must be rejected and must not mutate the
+	// stream's receiver ID or filter.
+	err = handleAuthMessage(ctx, signer, &toServerMsg{
+		RequestType: &reqTypeInit{
+			Init: &mboxrpc.InitReceive{
+				ReceiverId: receiverB.SerializeCompressed(),
+			},
+		},
+	}, grpcStream, stream)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "already authenticated")
+
+	// A repeated AuthSig must be rejected as well.
+	err = handleAuthMessage(ctx, signer, &toServerMsg{
+		RequestType: &reqTypeAuthSig{
+			AuthSig: &mboxrpc.AuthSignature{
+				Signature: signer.Signature,
+			},
+		},
+	}, grpcStream, stream)
+	require.ErrorContains(t, err, "already authenticated")
+
+	stream.RLock()
+	defer stream.RUnlock()
+	require.True(t, stream.receiverID.IsEqual(receiverA))
+	require.True(t, stream.filter.ReceiverKey.IsEqual(receiverA))
+
+	// The auth success signal was sent exactly once.
+	require.Len(t, stream.authSuccessChan, 1)
+}
+
+// TestPipelinedInitRejectedOnStream verifies over a real gRPC stream that an
+// Init message for a third party's key, pipelined right after a valid AuthSig
+// for the attacker's own key, terminates the stream and does not deliver the
+// third party's messages to the attacker.
+func TestPipelinedInitRejectedOnStream(t *testing.T) {
+	t.Parallel()
+
+	harness := NewMockServer(t)
+	t.Cleanup(func() { harness.Stop(t) })
+	sig := harness.cfg.Signer.(*lndmock.MockSigner).Signature
+
+	attackerKey := test.RandPubKey(t)
+	victimKey := test.RandPubKey(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+
+	// A message waits for the victim. It must never be delivered on the
+	// attacker's stream.
+	_, err := harness.MsgStore().StoreMessage(
+		ctx, *proof.MockTxProof(t), &Message{
+			ReceiverKey:      *victimKey,
+			EncryptedPayload: []byte("victim-payload"),
+			ArrivalTimestamp: time.Now(),
+		},
+	)
+	require.NoError(t, err)
+
+	conn, err := grpc.NewClient(
+		harness.ListenAddr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	stream, err := mboxrpc.NewMailboxClient(conn).ReceiveMessages(ctx)
+	require.NoError(t, err)
+
+	// Init for the attacker's own key and wait for the challenge.
+	err = stream.Send(&toServerMsg{
+		RequestType: &reqTypeInit{
+			Init: &mboxrpc.InitReceive{
+				ReceiverId: attackerKey.SerializeCompressed(),
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	resp, err := stream.Recv()
+	require.NoError(t, err)
+	require.NotNil(t, resp.GetChallenge())
+
+	// Pipeline a valid AuthSig for the attacker's key immediately
+	// followed by an Init for the victim's key, without waiting for the
+	// AuthSuccess message in between.
+	err = stream.Send(&toServerMsg{
+		RequestType: &reqTypeAuthSig{
+			AuthSig: &mboxrpc.AuthSignature{Signature: sig},
+		},
+	})
+	require.NoError(t, err)
+	err = stream.Send(&toServerMsg{
+		RequestType: &reqTypeInit{
+			Init: &mboxrpc.InitReceive{
+				ReceiverId: victimKey.SerializeCompressed(),
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// The server must terminate the stream with an auth error. The
+	// AuthSuccess for the attacker's own key may or may not be observed
+	// before that, depending on scheduling. Anything else, in particular
+	// the victim's message, fails the test.
+	for {
+		resp, err = stream.Recv()
+		if err != nil {
+			require.ErrorContains(t, err, "already authenticated")
+			break
+		}
+
+		require.True(t, resp.GetAuthSuccess(), "unexpected %v", resp)
+	}
+
+	// The server tears the stream down, so no stream or subscriber that
+	// could receive the victim's messages remains registered.
+	require.Eventually(t, func() bool {
+		harness.srv.connectedStreamsMtx.Lock()
+		defer harness.srv.connectedStreamsMtx.Unlock()
+		harness.srv.msgEventsSubsMtx.Lock()
+		defer harness.srv.msgEventsSubsMtx.Unlock()
+
+		return len(harness.srv.connectedStreams) == 0 &&
+			len(harness.srv.msgEventsSubs) == 0
+	}, testTimeout, testMinBackoff)
 }
