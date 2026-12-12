@@ -914,3 +914,180 @@ func TestSyncUniverseDeltaPageCap(t *testing.T) {
 	_, err := syncer.SyncUniverseDelta(ctx, addr, 0, allowAllConfigs())
 	require.ErrorContains(t, err, "pages")
 }
+
+// repeatingDeltaEngine serves full pages of one verifying leaf, each
+// page advancing latest_seq by the page size, for a scripted number of
+// pages (unbounded when zero). After that it reports an empty page at
+// the cursor, modeling a remote that feeds endless verifying leaves
+// without ever adding new state.
+type repeatingDeltaEngine struct {
+	*memUniverseSet
+
+	id    Identifier
+	key   LeafKey
+	leaf  *Leaf
+	root  Root
+	proof *mssmt.Proof
+	pages int
+	calls int
+}
+
+func newRepeatingDeltaEngine(t *testing.T, pages int,
+	rawProofSize int) *repeatingDeltaEngine {
+
+	t.Helper()
+
+	ctx := context.Background()
+
+	id := Identifier{ProofType: ProofTypeIssuance}
+	id.AssetID[0] = 9
+
+	leaf := randomTestLeaf(t)
+	leaf.RawProof = make([]byte, rawProofSize)
+	key := randomTestLeafKey(t)
+
+	tree := mssmt.NewCompactedTree(mssmt.NewDefaultStore())
+	_, err := tree.Insert(ctx, key.UniverseKey(), leaf.SmtLeafNode())
+	require.NoError(t, err)
+
+	proof, err := tree.MerkleProof(ctx, key.UniverseKey())
+	require.NoError(t, err)
+
+	root, err := tree.Root(ctx)
+	require.NoError(t, err)
+
+	return &repeatingDeltaEngine{
+		memUniverseSet: newMemUniverseSet(),
+		id:             id,
+		key:            key,
+		leaf:           leaf,
+		root: Root{
+			ID: id,
+			Node: mssmt.NewComputedBranch(
+				root.NodeHash(), root.NodeSum(),
+			),
+		},
+		proof: proof,
+		pages: pages,
+	}
+}
+
+func (r *repeatingDeltaEngine) SyncDelta(_ context.Context,
+	sinceSeq uint64, pageSize int32) (*DeltaPage, error) {
+
+	r.calls++
+	if r.pages > 0 && r.calls > r.pages {
+		return &DeltaPage{
+			Roots:     make(map[IdentifierKey]Root),
+			LatestSeq: sinceSeq,
+		}, nil
+	}
+
+	page := &DeltaPage{
+		Roots:     map[IdentifierKey]Root{r.id.Key(): r.root},
+		LatestSeq: sinceSeq + uint64(pageSize),
+	}
+	for i := int32(0); i < pageSize; i++ {
+		page.Items = append(page.Items, DeltaLeafItem{
+			Seq:            sinceSeq + uint64(i) + 1,
+			ID:             r.id,
+			Key:            r.key,
+			Leaf:           r.leaf,
+			InclusionProof: r.proof,
+		})
+	}
+
+	return page, nil
+}
+
+// retainedProofBytes sums the raw proof bytes held by the diffs.
+func retainedProofBytes(diffs []AssetSyncDiff) int {
+	var total int
+	for _, diff := range diffs {
+		for _, leaf := range diff.NewLeafProofs {
+			total += len(leaf.RawProof)
+		}
+	}
+
+	return total
+}
+
+// TestSyncUniverseDeltaRetentionBudget tests that a remote feeding
+// endless pages of verifying leaves ends the run once the retention
+// budget is spent, with a non-zero cursor and a bounded diff, while a
+// remote with a backlog under the budget is drained in one run.
+func TestSyncUniverseDeltaRetentionBudget(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	const (
+		rawProofSize = 64 * 1024
+		pageSize     = int(RequestPageSize)
+	)
+	pageBytes := pageSize * (rawProofSize + deltaLeafOverheadBytes)
+	budgetPages := (maxDeltaRetainedBytes + pageBytes - 1) / pageBytes
+
+	t.Run("endless remote", func(t *testing.T) {
+		t.Parallel()
+
+		evil := newRepeatingDeltaEngine(t, 0, rawProofSize)
+		local := newMemUniverseSet()
+		syncer := newMemSyncer(
+			local, func() DiffEngine { return evil }, 200,
+		)
+		addr := NewServerAddrFromStr("endless-leaves:10029")
+
+		res, err := syncer.SyncUniverseDelta(
+			ctx, addr, 0, allowAllConfigs(),
+		)
+		require.NoError(t, err)
+
+		// The run ends at the page boundary where the budget was
+		// spent, never one page later, and hands back the cursor
+		// reached so the next run resumes from there.
+		require.Equal(t, budgetPages, evil.calls)
+		require.Equal(
+			t, uint64(budgetPages*pageSize), res.NewCursor,
+		)
+		require.Len(t, res.Diffs, 1)
+		require.Len(
+			t, res.Diffs[0].NewLeafProofs, budgetPages*pageSize,
+		)
+		require.LessOrEqual(
+			t, retainedProofBytes(res.Diffs),
+			maxDeltaRetainedBytes,
+		)
+
+		// Everything applied converged against the remote root.
+		localRoot, err := local.RootNode(ctx, evil.id)
+		require.NoError(t, err)
+		require.True(t, mssmt.IsEqualNode(
+			localRoot.Node, evil.root.Node,
+		))
+	})
+
+	t.Run("backlog under budget", func(t *testing.T) {
+		t.Parallel()
+
+		pages := budgetPages - 1
+		remote := newRepeatingDeltaEngine(t, pages, rawProofSize)
+		local := newMemUniverseSet()
+		syncer := newMemSyncer(
+			local, func() DiffEngine { return remote }, 200,
+		)
+		addr := NewServerAddrFromStr("bounded-leaves:10029")
+
+		res, err := syncer.SyncUniverseDelta(
+			ctx, addr, 0, allowAllConfigs(),
+		)
+		require.NoError(t, err)
+
+		// The remote's empty tail page is fetched, so the run
+		// drains the backlog and stops on its own.
+		require.Equal(t, pages+1, remote.calls)
+		require.Equal(t, uint64(pages*pageSize), res.NewCursor)
+		require.Len(t, res.Diffs, 1)
+		require.Len(t, res.Diffs[0].NewLeafProofs, pages*pageSize)
+	})
+}
