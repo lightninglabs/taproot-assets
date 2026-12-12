@@ -267,6 +267,11 @@
   `error parsing custom channel data` error for the invoice. The HTLC is
   now returned without custom channel data.
 
+* [PR#2274](https://github.com/lightninglabs/taproot-assets/pull/2274)
+  makes `AssetLeaves` reject an unspecified proof type with an error
+  instead of returning an empty leaf list. Fixes
+  [#701](https://github.com/lightninglabs/taproot-assets/issues/701).
+
 # New Features
 
 ## Functional Enhancements
