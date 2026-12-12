@@ -10,6 +10,7 @@ import (
 	taprpc "github.com/lightninglabs/taproot-assets/taprpc"
 	rfqrpc "github.com/lightninglabs/taproot-assets/taprpc/rfqrpc"
 	lnrpc "github.com/lightningnetwork/lnd/lnrpc"
+	invoicesrpc "github.com/lightningnetwork/lnd/lnrpc/invoicesrpc"
 	routerrpc "github.com/lightningnetwork/lnd/lnrpc/routerrpc"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -1517,6 +1518,100 @@ func (x *TrackPaymentRequest) GetRequest() *routerrpc.TrackPaymentRequest {
 	return nil
 }
 
+type LookupInvoiceRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The standard lnd invoice lookup request. All fields behave the same way
+	// as they do for lnd's invoicesrpc.LookupInvoiceV2 RPC method (see the API
+	// docs at
+	// https://lightning.engineering/api-docs/api/lnd/invoices/lookup-invoice-v2
+	// for more details).
+	Request       *invoicesrpc.LookupInvoiceMsg `protobuf:"bytes,1,opt,name=request,proto3" json:"request,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LookupInvoiceRequest) Reset() {
+	*x = LookupInvoiceRequest{}
+	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupInvoiceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupInvoiceRequest) ProtoMessage() {}
+
+func (x *LookupInvoiceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupInvoiceRequest.ProtoReflect.Descriptor instead.
+func (*LookupInvoiceRequest) Descriptor() ([]byte, []int) {
+	return file_tapchannelrpc_tapchannel_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *LookupInvoiceRequest) GetRequest() *invoicesrpc.LookupInvoiceMsg {
+	if x != nil {
+		return x.Request
+	}
+	return nil
+}
+
+type LookupPaymentRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The hash of the payment to look up.
+	PaymentHash   []byte `protobuf:"bytes,1,opt,name=payment_hash,json=paymentHash,proto3" json:"payment_hash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LookupPaymentRequest) Reset() {
+	*x = LookupPaymentRequest{}
+	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupPaymentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupPaymentRequest) ProtoMessage() {}
+
+func (x *LookupPaymentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupPaymentRequest.ProtoReflect.Descriptor instead.
+func (*LookupPaymentRequest) Descriptor() ([]byte, []int) {
+	return file_tapchannelrpc_tapchannel_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *LookupPaymentRequest) GetPaymentHash() []byte {
+	if x != nil {
+		return x.PaymentHash
+	}
+	return nil
+}
+
 type AssetPayment struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The full lnd payment, including any custom channel data on its HTLCs.
@@ -1531,7 +1626,7 @@ type AssetPayment struct {
 
 func (x *AssetPayment) Reset() {
 	*x = AssetPayment{}
-	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[21]
+	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1543,7 +1638,7 @@ func (x *AssetPayment) String() string {
 func (*AssetPayment) ProtoMessage() {}
 
 func (x *AssetPayment) ProtoReflect() protoreflect.Message {
-	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[21]
+	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1556,7 +1651,7 @@ func (x *AssetPayment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssetPayment.ProtoReflect.Descriptor instead.
 func (*AssetPayment) Descriptor() ([]byte, []int) {
-	return file_tapchannelrpc_tapchannel_proto_rawDescGZIP(), []int{21}
+	return file_tapchannelrpc_tapchannel_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *AssetPayment) GetPayment() *lnrpc.Payment {
@@ -1591,7 +1686,7 @@ type ListPaymentsResponse struct {
 
 func (x *ListPaymentsResponse) Reset() {
 	*x = ListPaymentsResponse{}
-	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[22]
+	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1603,7 +1698,7 @@ func (x *ListPaymentsResponse) String() string {
 func (*ListPaymentsResponse) ProtoMessage() {}
 
 func (x *ListPaymentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[22]
+	mi := &file_tapchannelrpc_tapchannel_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1616,7 +1711,7 @@ func (x *ListPaymentsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPaymentsResponse.ProtoReflect.Descriptor instead.
 func (*ListPaymentsResponse) Descriptor() ([]byte, []int) {
-	return file_tapchannelrpc_tapchannel_proto_rawDescGZIP(), []int{22}
+	return file_tapchannelrpc_tapchannel_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ListPaymentsResponse) GetPayments() []*AssetPayment {
@@ -1644,7 +1739,7 @@ var File_tapchannelrpc_tapchannel_proto protoreflect.FileDescriptor
 
 const file_tapchannelrpc_tapchannel_proto_rawDesc = "" +
 	"\n" +
-	"\x1etapchannelrpc/tapchannel.proto\x12\rtapchannelrpc\x1a\x10rfqrpc/rfq.proto\x1a\x0flightning.proto\x1a\x16routerrpc/router.proto\x1a\x13taprootassets.proto\"\xdf\x01\n" +
+	"\x1etapchannelrpc/tapchannel.proto\x12\rtapchannelrpc\x1a\x10rfqrpc/rfq.proto\x1a\x1ainvoicesrpc/invoices.proto\x1a\x0flightning.proto\x1a\x16routerrpc/router.proto\x1a\x13taprootassets.proto\"\xdf\x01\n" +
 	"\x12FundChannelRequest\x12!\n" +
 	"\fasset_amount\x18\x01 \x01(\x04R\vassetAmount\x12\x19\n" +
 	"\basset_id\x18\x02 \x01(\fR\aassetId\x12\x1f\n" +
@@ -1739,14 +1834,18 @@ const file_tapchannelrpc_tapchannel_proto_rawDesc = "" +
 	"\x18SubscribePaymentsRequest\x129\n" +
 	"\arequest\x18\x01 \x01(\v2\x1f.routerrpc.TrackPaymentsRequestR\arequest\"O\n" +
 	"\x13TrackPaymentRequest\x128\n" +
-	"\arequest\x18\x01 \x01(\v2\x1e.routerrpc.TrackPaymentRequestR\arequest\"y\n" +
+	"\arequest\x18\x01 \x01(\v2\x1e.routerrpc.TrackPaymentRequestR\arequest\"O\n" +
+	"\x14LookupInvoiceRequest\x127\n" +
+	"\arequest\x18\x01 \x01(\v2\x1d.invoicesrpc.LookupInvoiceMsgR\arequest\"9\n" +
+	"\x14LookupPaymentRequest\x12!\n" +
+	"\fpayment_hash\x18\x01 \x01(\fR\vpaymentHash\"y\n" +
 	"\fAssetPayment\x12(\n" +
 	"\apayment\x18\x01 \x01(\v2\x0e.lnrpc.PaymentR\apayment\x12?\n" +
 	"\rasset_amounts\x18\x02 \x03(\v2\x1a.tapchannelrpc.AssetAmountR\fassetAmounts\"\xa9\x01\n" +
 	"\x14ListPaymentsResponse\x127\n" +
 	"\bpayments\x18\x01 \x03(\v2\x1b.tapchannelrpc.AssetPaymentR\bpayments\x12,\n" +
 	"\x12first_index_offset\x18\x02 \x01(\x04R\x10firstIndexOffset\x12*\n" +
-	"\x11last_index_offset\x18\x03 \x01(\x04R\x0flastIndexOffset2\x9e\a\n" +
+	"\x11last_index_offset\x18\x03 \x01(\x04R\x0flastIndexOffset2\xc4\b\n" +
 	"\x14TaprootAssetChannels\x12T\n" +
 	"\vFundChannel\x12!.tapchannelrpc.FundChannelRequest\x1a\".tapchannelrpc.FundChannelResponse\x12q\n" +
 	"\x13EncodeCustomRecords\x12).tapchannelrpc.EncodeCustomRecordsRequest\x1a*.tapchannelrpc.EncodeCustomRecordsResponse\"\x03\x88\x02\x01\x12V\n" +
@@ -1758,7 +1857,9 @@ const file_tapchannelrpc_tapchannel_proto_rawDesc = "" +
 	"\fListPayments\x12\".tapchannelrpc.ListPaymentsRequest\x1a#.tapchannelrpc.ListPaymentsResponse\x12[\n" +
 	"\x11SubscribeInvoices\x12'.tapchannelrpc.SubscribeInvoicesRequest\x1a\x1b.tapchannelrpc.AssetInvoice0\x01\x12[\n" +
 	"\x11SubscribePayments\x12'.tapchannelrpc.SubscribePaymentsRequest\x1a\x1b.tapchannelrpc.AssetPayment0\x01\x12Q\n" +
-	"\fTrackPayment\x12\".tapchannelrpc.TrackPaymentRequest\x1a\x1b.tapchannelrpc.AssetPayment0\x01B>Z<github.com/lightninglabs/taproot-assets/taprpc/tapchannelrpcb\x06proto3"
+	"\fTrackPayment\x12\".tapchannelrpc.TrackPaymentRequest\x1a\x1b.tapchannelrpc.AssetPayment0\x01\x12Q\n" +
+	"\rLookupInvoice\x12#.tapchannelrpc.LookupInvoiceRequest\x1a\x1b.tapchannelrpc.AssetInvoice\x12Q\n" +
+	"\rLookupPayment\x12#.tapchannelrpc.LookupPaymentRequest\x1a\x1b.tapchannelrpc.AssetPaymentB>Z<github.com/lightninglabs/taproot-assets/taprpc/tapchannelrpcb\x06proto3"
 
 var (
 	file_tapchannelrpc_tapchannel_proto_rawDescOnce sync.Once
@@ -1772,7 +1873,7 @@ func file_tapchannelrpc_tapchannel_proto_rawDescGZIP() []byte {
 	return file_tapchannelrpc_tapchannel_proto_rawDescData
 }
 
-var file_tapchannelrpc_tapchannel_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_tapchannelrpc_tapchannel_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_tapchannelrpc_tapchannel_proto_goTypes = []any{
 	(*FundChannelRequest)(nil),             // 0: tapchannelrpc.FundChannelRequest
 	(*FundChannelResponse)(nil),            // 1: tapchannelrpc.FundChannelResponse
@@ -1795,84 +1896,92 @@ var file_tapchannelrpc_tapchannel_proto_goTypes = []any{
 	(*ListPaymentsRequest)(nil),            // 18: tapchannelrpc.ListPaymentsRequest
 	(*SubscribePaymentsRequest)(nil),       // 19: tapchannelrpc.SubscribePaymentsRequest
 	(*TrackPaymentRequest)(nil),            // 20: tapchannelrpc.TrackPaymentRequest
-	(*AssetPayment)(nil),                   // 21: tapchannelrpc.AssetPayment
-	(*ListPaymentsResponse)(nil),           // 22: tapchannelrpc.ListPaymentsResponse
-	nil,                                    // 23: tapchannelrpc.RouterSendPaymentData.AssetAmountsEntry
-	nil,                                    // 24: tapchannelrpc.EncodeCustomRecordsResponse.CustomRecordsEntry
-	(*routerrpc.SendPaymentRequest)(nil),   // 25: routerrpc.SendPaymentRequest
-	(*rfqrpc.FixedPoint)(nil),              // 26: rfqrpc.FixedPoint
-	(*rfqrpc.PeerAcceptedSellQuote)(nil),   // 27: rfqrpc.PeerAcceptedSellQuote
-	(*lnrpc.Payment)(nil),                  // 28: lnrpc.Payment
-	(*lnrpc.Invoice)(nil),                  // 29: lnrpc.Invoice
-	(rfqrpc.ExecutionPolicy)(0),            // 30: rfqrpc.ExecutionPolicy
-	(*rfqrpc.PeerAcceptedBuyQuote)(nil),    // 31: rfqrpc.PeerAcceptedBuyQuote
-	(*lnrpc.AddInvoiceResponse)(nil),       // 32: lnrpc.AddInvoiceResponse
-	(*taprpc.DecimalDisplay)(nil),          // 33: taprpc.DecimalDisplay
-	(*taprpc.AssetGroup)(nil),              // 34: taprpc.AssetGroup
-	(*taprpc.GenesisInfo)(nil),             // 35: taprpc.GenesisInfo
-	(*lnrpc.PayReq)(nil),                   // 36: lnrpc.PayReq
-	(*lnrpc.ListInvoiceRequest)(nil),       // 37: lnrpc.ListInvoiceRequest
-	(*lnrpc.InvoiceSubscription)(nil),      // 38: lnrpc.InvoiceSubscription
-	(*lnrpc.ListPaymentsRequest)(nil),      // 39: lnrpc.ListPaymentsRequest
-	(*routerrpc.TrackPaymentsRequest)(nil), // 40: routerrpc.TrackPaymentsRequest
-	(*routerrpc.TrackPaymentRequest)(nil),  // 41: routerrpc.TrackPaymentRequest
+	(*LookupInvoiceRequest)(nil),           // 21: tapchannelrpc.LookupInvoiceRequest
+	(*LookupPaymentRequest)(nil),           // 22: tapchannelrpc.LookupPaymentRequest
+	(*AssetPayment)(nil),                   // 23: tapchannelrpc.AssetPayment
+	(*ListPaymentsResponse)(nil),           // 24: tapchannelrpc.ListPaymentsResponse
+	nil,                                    // 25: tapchannelrpc.RouterSendPaymentData.AssetAmountsEntry
+	nil,                                    // 26: tapchannelrpc.EncodeCustomRecordsResponse.CustomRecordsEntry
+	(*routerrpc.SendPaymentRequest)(nil),   // 27: routerrpc.SendPaymentRequest
+	(*rfqrpc.FixedPoint)(nil),              // 28: rfqrpc.FixedPoint
+	(*rfqrpc.PeerAcceptedSellQuote)(nil),   // 29: rfqrpc.PeerAcceptedSellQuote
+	(*lnrpc.Payment)(nil),                  // 30: lnrpc.Payment
+	(*lnrpc.Invoice)(nil),                  // 31: lnrpc.Invoice
+	(rfqrpc.ExecutionPolicy)(0),            // 32: rfqrpc.ExecutionPolicy
+	(*rfqrpc.PeerAcceptedBuyQuote)(nil),    // 33: rfqrpc.PeerAcceptedBuyQuote
+	(*lnrpc.AddInvoiceResponse)(nil),       // 34: lnrpc.AddInvoiceResponse
+	(*taprpc.DecimalDisplay)(nil),          // 35: taprpc.DecimalDisplay
+	(*taprpc.AssetGroup)(nil),              // 36: taprpc.AssetGroup
+	(*taprpc.GenesisInfo)(nil),             // 37: taprpc.GenesisInfo
+	(*lnrpc.PayReq)(nil),                   // 38: lnrpc.PayReq
+	(*lnrpc.ListInvoiceRequest)(nil),       // 39: lnrpc.ListInvoiceRequest
+	(*lnrpc.InvoiceSubscription)(nil),      // 40: lnrpc.InvoiceSubscription
+	(*lnrpc.ListPaymentsRequest)(nil),      // 41: lnrpc.ListPaymentsRequest
+	(*routerrpc.TrackPaymentsRequest)(nil), // 42: routerrpc.TrackPaymentsRequest
+	(*routerrpc.TrackPaymentRequest)(nil),  // 43: routerrpc.TrackPaymentRequest
+	(*invoicesrpc.LookupInvoiceMsg)(nil),   // 44: invoicesrpc.LookupInvoiceMsg
 }
 var file_tapchannelrpc_tapchannel_proto_depIdxs = []int32{
-	23, // 0: tapchannelrpc.RouterSendPaymentData.asset_amounts:type_name -> tapchannelrpc.RouterSendPaymentData.AssetAmountsEntry
+	25, // 0: tapchannelrpc.RouterSendPaymentData.asset_amounts:type_name -> tapchannelrpc.RouterSendPaymentData.AssetAmountsEntry
 	2,  // 1: tapchannelrpc.EncodeCustomRecordsRequest.router_send_payment:type_name -> tapchannelrpc.RouterSendPaymentData
-	24, // 2: tapchannelrpc.EncodeCustomRecordsResponse.custom_records:type_name -> tapchannelrpc.EncodeCustomRecordsResponse.CustomRecordsEntry
-	25, // 3: tapchannelrpc.SendPaymentRequest.payment_request:type_name -> routerrpc.SendPaymentRequest
-	26, // 4: tapchannelrpc.SendPaymentRequest.asset_rate_limit:type_name -> rfqrpc.FixedPoint
-	27, // 5: tapchannelrpc.AcceptedSellQuotes.accepted_sell_orders:type_name -> rfqrpc.PeerAcceptedSellQuote
-	27, // 6: tapchannelrpc.SendPaymentResponse.accepted_sell_order:type_name -> rfqrpc.PeerAcceptedSellQuote
+	26, // 2: tapchannelrpc.EncodeCustomRecordsResponse.custom_records:type_name -> tapchannelrpc.EncodeCustomRecordsResponse.CustomRecordsEntry
+	27, // 3: tapchannelrpc.SendPaymentRequest.payment_request:type_name -> routerrpc.SendPaymentRequest
+	28, // 4: tapchannelrpc.SendPaymentRequest.asset_rate_limit:type_name -> rfqrpc.FixedPoint
+	29, // 5: tapchannelrpc.AcceptedSellQuotes.accepted_sell_orders:type_name -> rfqrpc.PeerAcceptedSellQuote
+	29, // 6: tapchannelrpc.SendPaymentResponse.accepted_sell_order:type_name -> rfqrpc.PeerAcceptedSellQuote
 	6,  // 7: tapchannelrpc.SendPaymentResponse.accepted_sell_orders:type_name -> tapchannelrpc.AcceptedSellQuotes
-	28, // 8: tapchannelrpc.SendPaymentResponse.payment_result:type_name -> lnrpc.Payment
-	29, // 9: tapchannelrpc.AddInvoiceRequest.invoice_request:type_name -> lnrpc.Invoice
+	30, // 8: tapchannelrpc.SendPaymentResponse.payment_result:type_name -> lnrpc.Payment
+	31, // 9: tapchannelrpc.AddInvoiceRequest.invoice_request:type_name -> lnrpc.Invoice
 	8,  // 10: tapchannelrpc.AddInvoiceRequest.hodl_invoice:type_name -> tapchannelrpc.HodlInvoice
-	26, // 11: tapchannelrpc.AddInvoiceRequest.asset_rate_limit:type_name -> rfqrpc.FixedPoint
-	30, // 12: tapchannelrpc.AddInvoiceRequest.execution_policy:type_name -> rfqrpc.ExecutionPolicy
-	31, // 13: tapchannelrpc.AddInvoiceResponse.accepted_buy_quote:type_name -> rfqrpc.PeerAcceptedBuyQuote
-	32, // 14: tapchannelrpc.AddInvoiceResponse.invoice_result:type_name -> lnrpc.AddInvoiceResponse
-	33, // 15: tapchannelrpc.AssetPayReqResponse.decimal_display:type_name -> taprpc.DecimalDisplay
-	34, // 16: tapchannelrpc.AssetPayReqResponse.asset_group:type_name -> taprpc.AssetGroup
-	35, // 17: tapchannelrpc.AssetPayReqResponse.genesis_info:type_name -> taprpc.GenesisInfo
-	36, // 18: tapchannelrpc.AssetPayReqResponse.pay_req:type_name -> lnrpc.PayReq
-	37, // 19: tapchannelrpc.ListInvoicesRequest.request:type_name -> lnrpc.ListInvoiceRequest
-	38, // 20: tapchannelrpc.SubscribeInvoicesRequest.request:type_name -> lnrpc.InvoiceSubscription
-	29, // 21: tapchannelrpc.AssetInvoice.invoice:type_name -> lnrpc.Invoice
+	28, // 11: tapchannelrpc.AddInvoiceRequest.asset_rate_limit:type_name -> rfqrpc.FixedPoint
+	32, // 12: tapchannelrpc.AddInvoiceRequest.execution_policy:type_name -> rfqrpc.ExecutionPolicy
+	33, // 13: tapchannelrpc.AddInvoiceResponse.accepted_buy_quote:type_name -> rfqrpc.PeerAcceptedBuyQuote
+	34, // 14: tapchannelrpc.AddInvoiceResponse.invoice_result:type_name -> lnrpc.AddInvoiceResponse
+	35, // 15: tapchannelrpc.AssetPayReqResponse.decimal_display:type_name -> taprpc.DecimalDisplay
+	36, // 16: tapchannelrpc.AssetPayReqResponse.asset_group:type_name -> taprpc.AssetGroup
+	37, // 17: tapchannelrpc.AssetPayReqResponse.genesis_info:type_name -> taprpc.GenesisInfo
+	38, // 18: tapchannelrpc.AssetPayReqResponse.pay_req:type_name -> lnrpc.PayReq
+	39, // 19: tapchannelrpc.ListInvoicesRequest.request:type_name -> lnrpc.ListInvoiceRequest
+	40, // 20: tapchannelrpc.SubscribeInvoicesRequest.request:type_name -> lnrpc.InvoiceSubscription
+	31, // 21: tapchannelrpc.AssetInvoice.invoice:type_name -> lnrpc.Invoice
 	13, // 22: tapchannelrpc.AssetInvoice.asset_amounts:type_name -> tapchannelrpc.AssetAmount
 	16, // 23: tapchannelrpc.ListInvoicesResponse.invoices:type_name -> tapchannelrpc.AssetInvoice
-	39, // 24: tapchannelrpc.ListPaymentsRequest.request:type_name -> lnrpc.ListPaymentsRequest
-	40, // 25: tapchannelrpc.SubscribePaymentsRequest.request:type_name -> routerrpc.TrackPaymentsRequest
-	41, // 26: tapchannelrpc.TrackPaymentRequest.request:type_name -> routerrpc.TrackPaymentRequest
-	28, // 27: tapchannelrpc.AssetPayment.payment:type_name -> lnrpc.Payment
-	13, // 28: tapchannelrpc.AssetPayment.asset_amounts:type_name -> tapchannelrpc.AssetAmount
-	21, // 29: tapchannelrpc.ListPaymentsResponse.payments:type_name -> tapchannelrpc.AssetPayment
-	0,  // 30: tapchannelrpc.TaprootAssetChannels.FundChannel:input_type -> tapchannelrpc.FundChannelRequest
-	3,  // 31: tapchannelrpc.TaprootAssetChannels.EncodeCustomRecords:input_type -> tapchannelrpc.EncodeCustomRecordsRequest
-	5,  // 32: tapchannelrpc.TaprootAssetChannels.SendPayment:input_type -> tapchannelrpc.SendPaymentRequest
-	9,  // 33: tapchannelrpc.TaprootAssetChannels.AddInvoice:input_type -> tapchannelrpc.AddInvoiceRequest
-	11, // 34: tapchannelrpc.TaprootAssetChannels.DecodeAssetPayReq:input_type -> tapchannelrpc.AssetPayReq
-	14, // 35: tapchannelrpc.TaprootAssetChannels.ListInvoices:input_type -> tapchannelrpc.ListInvoicesRequest
-	18, // 36: tapchannelrpc.TaprootAssetChannels.ListPayments:input_type -> tapchannelrpc.ListPaymentsRequest
-	15, // 37: tapchannelrpc.TaprootAssetChannels.SubscribeInvoices:input_type -> tapchannelrpc.SubscribeInvoicesRequest
-	19, // 38: tapchannelrpc.TaprootAssetChannels.SubscribePayments:input_type -> tapchannelrpc.SubscribePaymentsRequest
-	20, // 39: tapchannelrpc.TaprootAssetChannels.TrackPayment:input_type -> tapchannelrpc.TrackPaymentRequest
-	1,  // 40: tapchannelrpc.TaprootAssetChannels.FundChannel:output_type -> tapchannelrpc.FundChannelResponse
-	4,  // 41: tapchannelrpc.TaprootAssetChannels.EncodeCustomRecords:output_type -> tapchannelrpc.EncodeCustomRecordsResponse
-	7,  // 42: tapchannelrpc.TaprootAssetChannels.SendPayment:output_type -> tapchannelrpc.SendPaymentResponse
-	10, // 43: tapchannelrpc.TaprootAssetChannels.AddInvoice:output_type -> tapchannelrpc.AddInvoiceResponse
-	12, // 44: tapchannelrpc.TaprootAssetChannels.DecodeAssetPayReq:output_type -> tapchannelrpc.AssetPayReqResponse
-	17, // 45: tapchannelrpc.TaprootAssetChannels.ListInvoices:output_type -> tapchannelrpc.ListInvoicesResponse
-	22, // 46: tapchannelrpc.TaprootAssetChannels.ListPayments:output_type -> tapchannelrpc.ListPaymentsResponse
-	16, // 47: tapchannelrpc.TaprootAssetChannels.SubscribeInvoices:output_type -> tapchannelrpc.AssetInvoice
-	21, // 48: tapchannelrpc.TaprootAssetChannels.SubscribePayments:output_type -> tapchannelrpc.AssetPayment
-	21, // 49: tapchannelrpc.TaprootAssetChannels.TrackPayment:output_type -> tapchannelrpc.AssetPayment
-	40, // [40:50] is the sub-list for method output_type
-	30, // [30:40] is the sub-list for method input_type
-	30, // [30:30] is the sub-list for extension type_name
-	30, // [30:30] is the sub-list for extension extendee
-	0,  // [0:30] is the sub-list for field type_name
+	41, // 24: tapchannelrpc.ListPaymentsRequest.request:type_name -> lnrpc.ListPaymentsRequest
+	42, // 25: tapchannelrpc.SubscribePaymentsRequest.request:type_name -> routerrpc.TrackPaymentsRequest
+	43, // 26: tapchannelrpc.TrackPaymentRequest.request:type_name -> routerrpc.TrackPaymentRequest
+	44, // 27: tapchannelrpc.LookupInvoiceRequest.request:type_name -> invoicesrpc.LookupInvoiceMsg
+	30, // 28: tapchannelrpc.AssetPayment.payment:type_name -> lnrpc.Payment
+	13, // 29: tapchannelrpc.AssetPayment.asset_amounts:type_name -> tapchannelrpc.AssetAmount
+	23, // 30: tapchannelrpc.ListPaymentsResponse.payments:type_name -> tapchannelrpc.AssetPayment
+	0,  // 31: tapchannelrpc.TaprootAssetChannels.FundChannel:input_type -> tapchannelrpc.FundChannelRequest
+	3,  // 32: tapchannelrpc.TaprootAssetChannels.EncodeCustomRecords:input_type -> tapchannelrpc.EncodeCustomRecordsRequest
+	5,  // 33: tapchannelrpc.TaprootAssetChannels.SendPayment:input_type -> tapchannelrpc.SendPaymentRequest
+	9,  // 34: tapchannelrpc.TaprootAssetChannels.AddInvoice:input_type -> tapchannelrpc.AddInvoiceRequest
+	11, // 35: tapchannelrpc.TaprootAssetChannels.DecodeAssetPayReq:input_type -> tapchannelrpc.AssetPayReq
+	14, // 36: tapchannelrpc.TaprootAssetChannels.ListInvoices:input_type -> tapchannelrpc.ListInvoicesRequest
+	18, // 37: tapchannelrpc.TaprootAssetChannels.ListPayments:input_type -> tapchannelrpc.ListPaymentsRequest
+	15, // 38: tapchannelrpc.TaprootAssetChannels.SubscribeInvoices:input_type -> tapchannelrpc.SubscribeInvoicesRequest
+	19, // 39: tapchannelrpc.TaprootAssetChannels.SubscribePayments:input_type -> tapchannelrpc.SubscribePaymentsRequest
+	20, // 40: tapchannelrpc.TaprootAssetChannels.TrackPayment:input_type -> tapchannelrpc.TrackPaymentRequest
+	21, // 41: tapchannelrpc.TaprootAssetChannels.LookupInvoice:input_type -> tapchannelrpc.LookupInvoiceRequest
+	22, // 42: tapchannelrpc.TaprootAssetChannels.LookupPayment:input_type -> tapchannelrpc.LookupPaymentRequest
+	1,  // 43: tapchannelrpc.TaprootAssetChannels.FundChannel:output_type -> tapchannelrpc.FundChannelResponse
+	4,  // 44: tapchannelrpc.TaprootAssetChannels.EncodeCustomRecords:output_type -> tapchannelrpc.EncodeCustomRecordsResponse
+	7,  // 45: tapchannelrpc.TaprootAssetChannels.SendPayment:output_type -> tapchannelrpc.SendPaymentResponse
+	10, // 46: tapchannelrpc.TaprootAssetChannels.AddInvoice:output_type -> tapchannelrpc.AddInvoiceResponse
+	12, // 47: tapchannelrpc.TaprootAssetChannels.DecodeAssetPayReq:output_type -> tapchannelrpc.AssetPayReqResponse
+	17, // 48: tapchannelrpc.TaprootAssetChannels.ListInvoices:output_type -> tapchannelrpc.ListInvoicesResponse
+	24, // 49: tapchannelrpc.TaprootAssetChannels.ListPayments:output_type -> tapchannelrpc.ListPaymentsResponse
+	16, // 50: tapchannelrpc.TaprootAssetChannels.SubscribeInvoices:output_type -> tapchannelrpc.AssetInvoice
+	23, // 51: tapchannelrpc.TaprootAssetChannels.SubscribePayments:output_type -> tapchannelrpc.AssetPayment
+	23, // 52: tapchannelrpc.TaprootAssetChannels.TrackPayment:output_type -> tapchannelrpc.AssetPayment
+	16, // 53: tapchannelrpc.TaprootAssetChannels.LookupInvoice:output_type -> tapchannelrpc.AssetInvoice
+	23, // 54: tapchannelrpc.TaprootAssetChannels.LookupPayment:output_type -> tapchannelrpc.AssetPayment
+	43, // [43:55] is the sub-list for method output_type
+	31, // [31:43] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_tapchannelrpc_tapchannel_proto_init() }
@@ -1895,7 +2004,7 @@ func file_tapchannelrpc_tapchannel_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_tapchannelrpc_tapchannel_proto_rawDesc), len(file_tapchannelrpc_tapchannel_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   25,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

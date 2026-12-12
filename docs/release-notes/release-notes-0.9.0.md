@@ -346,6 +346,17 @@
   flagged stuck, so an operator can see why delivery keeps failing
   without reading the daemon's log.
 
+* [PR#2410](https://github.com/lightninglabs/taproot-assets/pull/2410)
+  adds `LookupInvoice` and `LookupPayment` RPCs to the
+  `TaprootAssetChannels` service. They return a single asset invoice or
+  asset payment, including the decoded asset amounts. `LookupInvoice`
+  accepts the same references as lnd's `LookupInvoiceV2` (payment hash,
+  payment address or set ID), and `LookupPayment` takes a payment hash.
+  Callers no longer need to know the lnd add or payment index to read one
+  invoice or payment with `ListInvoices` or `ListPayments`. Both RPCs
+  return a `NotFound` error for invoices and payments that don't involve
+  any asset.
+
 ## tapcli Additions
 
 # Improvements
@@ -694,4 +705,5 @@
 
 # Contributors (Alphabetical Order)
 
+* Bufo
 * Vandit Singh
