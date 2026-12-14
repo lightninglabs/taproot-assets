@@ -601,6 +601,7 @@ jobs:
           lscpu || true
 
       - name: run itest
+        id: postgres-itests
         run: |
           # Run multiple tranches in parallel within this job.
           PARALLEL=${{ env.ITEST_PARALLELISM }}
@@ -634,6 +635,22 @@ jobs:
             echo "One or more tranches failed"
             exit 1
           fi
+
+      - name: Summarize runner resources on Postgres test failure
+        if: ${{ failure() && steps.postgres-itests.outcome == 'failure' }}
+        continue-on-error: true
+        run: |
+          echo "Runner memory (MiB):"
+          free -m || true
+          echo "Workspace filesystem space and inodes:"
+          df -h . || true
+          df -i . || true
+          # Report a cumulative counter, not raw kernel messages.
+          echo "Runner OOM kills since boot (if available):"
+          grep '^oom_kill ' /proc/vmstat || true
+          echo "Container counts by state (running and stopped):"
+          timeout 10s docker ps --all --format '{{.State}}' 2>/dev/null \
+            | sort | uniq -c || echo "Docker container states unavailable"
 
       - name: Zip log files on failure
         if: ${{ failure() }}
