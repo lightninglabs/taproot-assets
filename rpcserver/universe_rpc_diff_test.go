@@ -5,6 +5,8 @@ import (
 	"net"
 	"testing"
 
+	"github.com/lightninglabs/taproot-assets/asset"
+	"github.com/lightninglabs/taproot-assets/internal/test"
 	unirpc "github.com/lightninglabs/taproot-assets/taprpc/universerpc"
 	"github.com/lightninglabs/taproot-assets/universe"
 	"github.com/stretchr/testify/require"
@@ -160,4 +162,96 @@ func TestArchiveSyncDelta(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, suffix.Items, len(page.Items)-9)
 	require.Equal(t, page.LatestSeq, suffix.LatestSeq)
+}
+
+// missingRootServerStub serves universe responses that leave out a universe
+// root, or the merkle sum node of a root.
+type missingRootServerStub struct {
+	unirpc.UnimplementedUniverseServer
+}
+
+// missingRootID is a valid universe ID for the roots the stub serves.
+var missingRootID = &unirpc.ID{
+	Id: &unirpc.ID_AssetId{
+		AssetId: make([]byte, 32),
+	},
+	ProofType: unirpc.ProofType_PROOF_TYPE_ISSUANCE,
+}
+
+func (s *missingRootServerStub) AssetRoots(context.Context,
+	*unirpc.AssetRootRequest) (*unirpc.AssetRootResponse, error) {
+
+	return &unirpc.AssetRootResponse{
+		UniverseRoots: map[string]*unirpc.UniverseRoot{
+			"root": {Id: missingRootID},
+		},
+	}, nil
+}
+
+func (s *missingRootServerStub) QueryAssetRoots(context.Context,
+	*unirpc.AssetRootQuery) (*unirpc.QueryRootResponse, error) {
+
+	return &unirpc.QueryRootResponse{
+		TransferRoot: &unirpc.UniverseRoot{Id: missingRootID},
+	}, nil
+}
+
+func (s *missingRootServerStub) QueryProof(context.Context,
+	*unirpc.UniverseKey) (*unirpc.AssetProofResponse, error) {
+
+	return &unirpc.AssetProofResponse{}, nil
+}
+
+func (s *missingRootServerStub) SyncDelta(context.Context,
+	*unirpc.SyncDeltaRequest) (*unirpc.SyncDeltaResponse, error) {
+
+	return &unirpc.SyncDeltaResponse{
+		UniverseRoots: []*unirpc.UniverseRoot{{Id: missingRootID}},
+	}, nil
+}
+
+// TestRpcUniverseMissingRoots tests that the universe RPC clients return an
+// error, rather than a zero root, for a response that leaves out a universe
+// root or the merkle sum node of a root.
+func TestRpcUniverseMissingRoots(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	client := newDeltaClient(t, &missingRootServerStub{})
+
+	_, err := client.RootNodes(ctx, universe.RootNodesQuery{})
+	require.ErrorContains(t, err, "mssmt root must be set")
+
+	// The issuance root is missing, the transfer root has no node.
+	id := universe.Identifier{ProofType: universe.ProofTypeIssuance}
+	_, err = client.RootNode(ctx, id)
+	require.ErrorContains(t, err, "universe root must be set")
+
+	id.ProofType = universe.ProofTypeTransfer
+	_, err = client.RootNode(ctx, id)
+	require.ErrorContains(t, err, "mssmt root must be set")
+
+	scriptKey := asset.NewScriptKey(test.RandPubKey(t))
+	leafKey := universe.BaseLeafKey{
+		OutPoint:  test.RandOp(t),
+		ScriptKey: &scriptKey,
+	}
+	_, err = client.FetchProofLeaf(ctx, id, leafKey)
+	require.ErrorContains(t, err, "universe root must be set")
+
+	_, err = client.SyncDelta(ctx, 0, 100)
+	require.ErrorContains(t, err, "mssmt root must be set")
+
+	// An insert response without a universe root, or without its node,
+	// is refused by the registrar.
+	uniKey := &unirpc.UniverseKey{
+		LeafKey: marshalLeafKey(leafKey),
+	}
+	_, err = unmarshalIssuanceProof(uniKey, &unirpc.AssetProofResponse{})
+	require.ErrorContains(t, err, "mssmt root must be set")
+
+	_, err = unmarshalIssuanceProof(uniKey, &unirpc.AssetProofResponse{
+		UniverseRoot: &unirpc.UniverseRoot{Id: missingRootID},
+	})
+	require.ErrorContains(t, err, "mssmt root must be set")
 }
