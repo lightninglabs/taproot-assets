@@ -19,6 +19,11 @@ import (
 
 const (
 	defaultPageSize = int32(RequestPageSize)
+
+	// maxRootPages is the maximum number of pages of roots we fetch in a
+	// single root enumeration of a remote universe, which bounds it at
+	// about 512k universes.
+	maxRootPages = 1_000
 )
 
 var (
@@ -782,8 +787,14 @@ func (s *SimpleSyncer) fetchAllRoots(ctx context.Context,
 	offset := int32(0)
 	pageSize := defaultPageSize
 	roots := make([]Root, 0)
+	seen := make(map[IdentifierKey]struct{})
 
-	for {
+	for pages := 0; ; pages++ {
+		if pages >= maxRootPages {
+			return nil, fmt.Errorf("root enumeration exceeded %d "+
+				"pages", maxRootPages)
+		}
+
 		log.Debugf("Fetching roots in range: %v to %v", offset,
 			offset+pageSize)
 
@@ -797,6 +808,29 @@ func (s *SimpleSyncer) fetchAllRoots(ctx context.Context,
 		)
 		if err != nil {
 			return nil, err
+		}
+
+		// A remote may ignore the requested limit, so we refuse an
+		// oversized page before we retain it.
+		if len(tempRoots) > int(pageSize) {
+			return nil, fmt.Errorf("root page at offset %d "+
+				"exceeds requested limit %d", offset, pageSize)
+		}
+
+		newRoots := 0
+		for i := range tempRoots {
+			key := tempRoots[i].ID.Key()
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				newRoots++
+			}
+		}
+
+		// A full page without new identifiers can't advance the
+		// enumeration, so we fail rather than retain it again.
+		if len(tempRoots) == int(pageSize) && newRoots == 0 {
+			return nil, fmt.Errorf("root page at offset %d "+
+				"contains no new identifiers", offset)
 		}
 
 		roots = append(roots, tempRoots...)

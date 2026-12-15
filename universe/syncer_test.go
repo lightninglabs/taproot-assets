@@ -1,6 +1,7 @@
 package universe
 
 import (
+	"context"
 	"testing"
 
 	"github.com/btcsuite/btcd/wire/v2"
@@ -185,4 +186,120 @@ func TestDiffLeafEntries_RemoteSubsetIsNoop(t *testing.T) {
 		leafEntriesWithHash(shared, localExtra),
 	)
 	require.Empty(t, diff)
+}
+
+// pagedRemote is a DiffEngine that serves the pages of roots produced by the
+// given function, and counts the pages it serves.
+type pagedRemote struct {
+	rootPage func(page int, q RootNodesQuery) []Root
+	pages    int
+}
+
+func (p *pagedRemote) RootNode(context.Context, Identifier) (Root, error) {
+	return Root{}, ErrNoUniverseRoot
+}
+
+func (p *pagedRemote) RootNodes(_ context.Context,
+	q RootNodesQuery) ([]Root, error) {
+
+	p.pages++
+	return p.rootPage(p.pages, q), nil
+}
+
+func (p *pagedRemote) UniverseLeafKeys(context.Context,
+	UniverseLeafKeysQuery) ([]LeafEntry, error) {
+
+	return nil, nil
+}
+
+func (p *pagedRemote) FetchProofLeaf(context.Context, Identifier,
+	LeafKey) ([]*Proof, error) {
+
+	return nil, nil
+}
+
+func (p *pagedRemote) Close() error { return nil }
+
+// rootsPage returns n roots with identifiers unique to the given page.
+func rootsPage(page, n int) []Root {
+	roots := make([]Root, n)
+	for i := range roots {
+		roots[i].ID.ProofType = ProofTypeIssuance
+		roots[i].ID.AssetID[0] = byte(i)
+		roots[i].ID.AssetID[1] = byte(i >> 8)
+		roots[i].ID.AssetID[2] = byte(page)
+		roots[i].ID.AssetID[3] = byte(page >> 8)
+	}
+
+	return roots
+}
+
+// TestFetchAllRootsBounded tests that fetchAllRoots enumerates the roots of a
+// remote that pages them honestly, and refuses a remote that serves a page
+// beyond the requested limit, repeats a full page, or never ends.
+func TestFetchAllRootsBounded(t *testing.T) {
+	t.Parallel()
+
+	syncer := NewSimpleSyncer(SimpleSyncCfg{
+		LocalRegistrar: noopRegistrar{},
+		SyncBatchSize:  50,
+	})
+
+	testCases := []struct {
+		name     string
+		rootPage func(page int, q RootNodesQuery) []Root
+		pages    int
+		numRoots int
+		err      string
+	}{{
+		name: "honest",
+		rootPage: func(page int, q RootNodesQuery) []Root {
+			if page == 3 {
+				return rootsPage(page, 1)
+			}
+
+			return rootsPage(page, int(q.Limit))
+		},
+		pages:    3,
+		numRoots: 2*int(defaultPageSize) + 1,
+	}, {
+		name: "oversized page",
+		rootPage: func(page int, q RootNodesQuery) []Root {
+			return rootsPage(page, int(q.Limit)+1)
+		},
+		pages: 1,
+		err:   "exceeds requested limit",
+	}, {
+		name: "repeated page",
+		rootPage: func(_ int, q RootNodesQuery) []Root {
+			return rootsPage(0, int(q.Limit))
+		},
+		pages: 2,
+		err:   "no new identifiers",
+	}, {
+		name: "endless",
+		rootPage: func(page int, q RootNodesQuery) []Root {
+			return rootsPage(page, int(q.Limit))
+		},
+		pages: maxRootPages,
+		err:   "exceeded",
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := &pagedRemote{rootPage: tc.rootPage}
+			roots, err := syncer.fetchAllRoots(
+				context.Background(), remote,
+			)
+			require.Equal(t, tc.pages, remote.pages)
+
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+
+			require.NoError(t, err)
+			require.Len(t, roots, tc.numRoots)
+		})
+	}
 }
