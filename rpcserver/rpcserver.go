@@ -12285,7 +12285,8 @@ func validateInvoiceExpiry(expiry int64) error {
 
 // validateSendPaymentRateLimit returns an error if a SendPayment request
 // sets asset_rate_limit together with an RFQ ID, a keysend record or
-// first-hop custom records. The request's payment request must be set.
+// first-hop custom records, or with a scale above rfqmsg.MaxRateScale. The
+// request's payment request must be set.
 func validateSendPaymentRateLimit(req *tchrpc.SendPaymentRequest) error {
 	if req.AssetRateLimit == nil {
 		return nil
@@ -12306,6 +12307,13 @@ func validateSendPaymentRateLimit(req *tchrpc.SendPaymentRequest) error {
 	case len(pReq.FirstHopCustomRecords) > 0:
 		return fmt.Errorf("asset_rate_limit cannot be used with " +
 			"first-hop custom records")
+
+	// Such a limit fails the quote request to every peer, and those
+	// failures are only logged, so it is refused here.
+	case req.AssetRateLimit.Scale > rfqmsg.MaxRateScale:
+		return fmt.Errorf("asset_rate_limit scale %d exceeds "+
+			"maximum of %d", req.AssetRateLimit.Scale,
+			rfqmsg.MaxRateScale)
 	}
 
 	return nil
