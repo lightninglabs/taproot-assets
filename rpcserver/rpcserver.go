@@ -5235,12 +5235,27 @@ func marshalSupplyLeafBlockHeaders(
 	return rpcHeightHeader
 }
 
+// maxSupplyLeafInclusionProofKeys is the maximum number of leaf keys that a
+// FetchSupplyLeaves request may ask inclusion proofs for. Each key, including
+// a duplicate, costs a proof traversal and a serialized proof.
+const maxSupplyLeafInclusionProofKeys = universe.RequestPageSize
+
 // FetchSupplyLeaves fetches the supply leaves for a specific asset group
 // within a specified block height range. The leaves include issuance, burn,
 // and ignore leaves, which represent the supply changes for the asset group.
 func (r *RPCServer) FetchSupplyLeaves(ctx context.Context,
 	req *unirpc.FetchSupplyLeavesRequest) (
 	*unirpc.FetchSupplyLeavesResponse, error) {
+
+	// We bound the combined number of inclusion proof keys before doing
+	// any work, as bounding each list alone would allow three full lists.
+	numProofKeys := len(req.IssuanceLeafKeys) + len(req.BurnLeafKeys) +
+		len(req.IgnoreLeafKeys)
+	if numProofKeys > maxSupplyLeafInclusionProofKeys {
+		return nil, fmt.Errorf("too many inclusion proof leaf keys: "+
+			"%d requested, max %d per request", numProofKeys,
+			maxSupplyLeafInclusionProofKeys)
+	}
 
 	groupPubKey, err := unmarshalGroupKey(
 		req.GetGroupKeyBytes(), req.GetGroupKeyStr(),
