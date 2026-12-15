@@ -1,11 +1,15 @@
 package rfq
 
 import (
+	"context"
+	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/lightninglabs/taproot-assets/asset"
 	"github.com/lightninglabs/taproot-assets/fn"
+	"github.com/lightninglabs/taproot-assets/internal/test/grpcmock"
 	"github.com/lightninglabs/taproot-assets/rfqmath"
 	"github.com/lightninglabs/taproot-assets/rfqmsg"
 	"github.com/lightninglabs/taproot-assets/rpcutils"
@@ -13,6 +17,8 @@ import (
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/routing/route"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"pgregory.net/rapid"
 )
 
@@ -404,5 +410,125 @@ func TestMarshalPortfolioRejectErr(t *testing.T) {
 			got.Code,
 		)
 		require.Equal(t, msg, got.Message)
+	}
+}
+
+// fixedRatePilotServer is a mock portfolio pilot server that accepts every
+// quote request, and answers every asset rate query, with the same asset
+// rate, whose fixed point may be nil.
+type fixedRatePilotServer struct {
+	pilotrpc.UnimplementedPortfolioPilotServer
+
+	rate *pilotrpc.FixedPoint
+}
+
+// assetRate returns the server's fixed asset rate, expiring in the future.
+func (p *fixedRatePilotServer) assetRate() *pilotrpc.AssetRate {
+	expiry := time.Now().Add(5 * time.Minute).Unix()
+
+	return &pilotrpc.AssetRate{
+		Rate:            p.rate,
+		ExpiryTimestamp: uint64(expiry),
+	}
+}
+
+// ResolveRequest accepts the quote request at the server's fixed asset rate.
+func (p *fixedRatePilotServer) ResolveRequest(_ context.Context,
+	_ *pilotrpc.ResolveRequestRequest) (*pilotrpc.ResolveRequestResponse,
+	error) {
+
+	return &pilotrpc.ResolveRequestResponse{
+		Result: &pilotrpc.ResolveRequestResponse_Accept{
+			Accept: p.assetRate(),
+		},
+	}, nil
+}
+
+// QueryAssetRates replies with the server's fixed asset rate.
+func (p *fixedRatePilotServer) QueryAssetRates(_ context.Context,
+	_ *pilotrpc.QueryAssetRatesRequest) (*pilotrpc.QueryAssetRatesResponse,
+	error) {
+
+	return &pilotrpc.QueryAssetRatesResponse{
+		AssetRate: p.assetRate(),
+	}, nil
+}
+
+// TestRpcPortfolioPilotInvalidRate asserts that both request resolution and
+// asset rate queries reject a pilot reply whose asset rate is missing or not
+// positive.
+func TestRpcPortfolioPilotInvalidRate(t *testing.T) {
+	spec := asset.NewSpecifierFromId(asset.ID{0xCC})
+
+	testCases := []struct {
+		name        string
+		rate        *pilotrpc.FixedPoint
+		expectedErr string
+	}{{
+		name:        "missing rate",
+		expectedErr: "asset rate fixed point is nil",
+	}, {
+		name: "zero rate",
+		rate: &pilotrpc.FixedPoint{
+			Coefficient: "0",
+			Scale:       3,
+		},
+		expectedErr: "asset rate must be positive",
+	}, {
+		name: "negative rate",
+		rate: &pilotrpc.FixedPoint{
+			Coefficient: "-42000",
+			Scale:       3,
+		},
+		expectedErr: "asset rate must be positive",
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			grpcServer := grpc.NewServer(
+				grpc.Creds(insecure.NewCredentials()),
+			)
+			server := &fixedRatePilotServer{rate: tc.rate}
+			pilotrpc.RegisterPortfolioPilotServer(
+				grpcServer, server,
+			)
+			addr, cleanup, err := grpcmock.StartMockGRPCServer(
+				t, grpcServer, false,
+			)
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+
+			serviceAddr := fmt.Sprintf(
+				"%s://%s", PortfolioPilotRpcAddrScheme, addr,
+			)
+			pilot, err := NewRpcPortfolioPilot(
+				serviceAddr, insecureTLS(t),
+				fn.None[grpc.DialOption](),
+			)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				require.NoError(t, pilot.Close())
+			})
+
+			ctx := context.Background()
+
+			request, err := rfqmsg.NewBuyRequest(
+				route.Vertex{}, spec, 42, fn.None[uint64](),
+				fn.None[rfqmath.BigIntFixedPoint](),
+				fn.None[rfqmsg.AssetRate](), "",
+				fn.None[rfqmsg.ExecutionPolicy](),
+			)
+			require.NoError(t, err)
+
+			_, err = pilot.ResolveRequest(ctx, request)
+			require.ErrorContains(t, err, tc.expectedErr)
+
+			_, err = pilot.QueryAssetRates(ctx, AssetRateQuery{
+				AssetSpecifier: spec,
+				Direction:      AssetTransferBuy,
+				Intent:         IntentRecvPaymentHint,
+			})
+			require.ErrorContains(t, err, tc.expectedErr)
+		})
 	}
 }

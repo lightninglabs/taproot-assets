@@ -157,6 +157,11 @@ func (r *RpcPortfolioPilot) ResolveRequest(ctx context.Context,
 				err)
 		}
 
+		zeroInt := rfqmath.NewBigIntFromUint64(0)
+		if !assetRate.Rate.Coefficient.Gt(zeroInt) {
+			return zero, fmt.Errorf("asset rate must be positive")
+		}
+
 		fillAmount := fn.None[uint64]()
 		if resp.AcceptedMaxAmount > 0 {
 			fillAmount = fn.Some(resp.AcceptedMaxAmount)
@@ -241,6 +246,11 @@ func (r *RpcPortfolioPilot) QueryAssetRates(ctx context.Context,
 	)
 	if err != nil {
 		return zero, fmt.Errorf("unmarshal asset rate: %w", err)
+	}
+
+	zeroInt := rfqmath.NewBigIntFromUint64(0)
+	if !assetRate.Rate.Coefficient.Gt(zeroInt) {
+		return zero, fmt.Errorf("asset rate must be positive")
 	}
 
 	return *assetRate, nil
