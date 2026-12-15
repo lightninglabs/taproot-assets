@@ -2099,6 +2099,71 @@ func TestListEligibleCoinsBoundedEqualAmounts(t *testing.T) {
 	require.Equal(t, numAssets, len(seen.ToSlice()))
 }
 
+// TestListEligibleCoinsSkipsBrokenAnchor tests that an anchor whose commitment
+// can't be reconstructed is left out of a coin listing instead of failing it,
+// while fetching that anchor's commitment directly still reports why.
+func TestListEligibleCoinsSkipsBrokenAnchor(t *testing.T) {
+	t.Parallel()
+
+	db := NewTestDB(t)
+	_, assetsStore := newAssetStoreFromDB(db.BaseDB)
+
+	// Both anchors hold an asset of the same group. The broken one holds
+	// the larger amount, so it sorts first in a bounded listing.
+	assetGen := newAssetGenerator(t, 2, 1)
+	goodPoint := assetGen.anchorPoints[0]
+	badPoint := assetGen.anchorPoints[1]
+	assets, _ := assetGen.genAssets(t, assetsStore, []assetDesc{{
+		assetGen:    assetGen.assetGens[0],
+		anchorPoint: goodPoint,
+		amt:         10,
+		keyGroup:    assetGen.groupKeys[0],
+	}, {
+		assetGen:            assetGen.assetGens[1],
+		anchorPoint:         badPoint,
+		amt:                 20,
+		groupAnchorGen:      &assetGen.assetGens[0],
+		groupAnchorGenPoint: &goodPoint,
+		keyGroup:            assetGen.groupKeys[0],
+	}})
+
+	// The stored commitment root of the second anchor no longer matches
+	// the commitment its assets and alt leaves rebuild.
+	ctx := context.Background()
+	badPointBytes, err := encodeOutpoint(badPoint)
+	require.NoError(t, err)
+	_, err = db.ExecContext(
+		ctx, "UPDATE managed_utxos SET taproot_asset_root = $1 "+
+			"WHERE outpoint = $2", test.RandBytes(32),
+		badPointBytes,
+	)
+	require.NoError(t, err)
+
+	constraints := tapfreighter.CommitmentConstraints{
+		AssetSpecifier: assetGen.assetSpecifierGroupKey(0, goodPoint),
+		MinAmt:         1,
+	}
+
+	// Both an unbounded and a bounded listing return the coin of the good
+	// anchor only.
+	for _, limit := range []int32{0, 2} {
+		constraints.CoinLimit = limit
+
+		coins, err := assetsStore.ListEligibleCoins(ctx, constraints)
+		require.NoError(t, err)
+		require.Len(t, coins, 1)
+		require.Equal(t, goodPoint, coins[0].AnchorPoint)
+	}
+
+	// Fetching the commitment of the broken anchor still fails.
+	badAsset := assets[1]
+	_, err = assetsStore.FetchCommitment(
+		ctx, badAsset.ID(), badPoint, badAsset.GroupKey,
+		&badAsset.ScriptKey, false,
+	)
+	require.ErrorContains(t, err, "mismatch of managed utxo")
+}
+
 // TestAssetExportLog tests that were able to properly spend/transfer assets on
 // disk. This ensures we can properly commit the end result of an asset
 // transfer initiated at a higher level.

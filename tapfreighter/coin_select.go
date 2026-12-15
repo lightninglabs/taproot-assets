@@ -91,13 +91,12 @@ func (s *CoinSelect) SelectCoins(ctx context.Context,
 
 	// Each page is listed by a separate query, so the coin set can shift
 	// between two pages and move a coin out of a page we already read past.
-	// That can only ever hide coins from us, never invent ones, but it
-	// could make us report insufficient funds while the funds are actually
-	// there. So if a listing that took more than one page couldn't cover
-	// the target amount, we repeat it unbounded to be sure. A listing that
-	// took a single page needs no such check, as no offset was applied to
-	// it, so it saw the full coin set at that instant.
-	if listing.numPages > 1 && listing.amountSum < constraints.MinAmt {
+	// The lister may also skip coins it can't list, which leaves a page
+	// short although more coins follow it. Either can only ever hide coins
+	// from us, never invent ones, but it could make us report insufficient
+	// funds while the funds are actually there. So if a paged listing
+	// couldn't cover the target amount, we repeat it unbounded to be sure.
+	if pageSize > 0 && listing.amountSum < constraints.MinAmt {
 		listing, err = s.listCoins(
 			ctx, listConstraints, constraints.MinAmt, maxVersion, 0,
 		)
@@ -160,9 +159,6 @@ type coinListing struct {
 
 	// amountSum is the total amount of the compatible coins.
 	amountSum uint64
-
-	// numPages is the number of queries the listing took.
-	numPages int
 }
 
 // listCoins lists the coins that satisfy the given constraints.
@@ -172,9 +168,11 @@ type coinListing struct {
 // compatible coins cover the target amount. A zero pageSize lists all coins
 // that satisfy the constraints, in no particular order.
 //
-// A page holding fewer coins than the page size is what tells us that the
-// eligible coins are exhausted, so the lister must only return a short page
-// when it has nothing left to list.
+// A page holding fewer coins than the page size ends the listing, as it
+// normally means that the eligible coins are exhausted. A lister that skips
+// coins it can't list may also return a short page while coins remain, which
+// the caller covers by repeating a paged listing that falls short of the
+// target unbounded.
 func (s *CoinSelect) listCoins(ctx context.Context,
 	constraints CommitmentConstraints, targetAmt uint64,
 	maxVersion commitment.TapCommitmentVersion,
@@ -187,8 +185,6 @@ func (s *CoinSelect) listCoins(ctx context.Context,
 	for offset := int32(0); ; offset += pageSize {
 		constraints.CoinLimit = pageSize
 		constraints.CoinOffset = offset
-
-		listing.numPages++
 
 		page, err := s.coinLister.ListEligibleCoins(ctx, constraints)
 		switch {

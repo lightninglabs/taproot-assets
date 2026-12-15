@@ -2576,7 +2576,7 @@ func (a *AssetStore) FetchCommitment(ctx context.Context, id asset.ID,
 		filter.Leased = sqlBool(true)
 	}
 
-	commitments, err := a.queryCommitments(ctx, filter)
+	commitments, err := a.queryCommitments(ctx, filter, false)
 	if err != nil {
 		return nil, fmt.Errorf("unable to query commitments: %w", err)
 	}
@@ -2641,7 +2641,12 @@ func (a *AssetStore) ListEligibleCoins(ctx context.Context,
 		assetFilter.OrderByAmount = sqlInt32(1)
 	}
 
-	selectedCommitments, err := a.queryCommitments(ctx, assetFilter)
+	// An anchor whose commitment can't be reconstructed, e.g. because a
+	// received proof disclosed bogus alt leaves, is skipped, so it can't
+	// block the selection of every other coin.
+	selectedCommitments, err := a.queryCommitments(
+		ctx, assetFilter, true,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("unable to query commitments: %w", err)
 	}
@@ -2761,10 +2766,12 @@ func (a *AssetStore) DeleteExpiredLeases(ctx context.Context) error {
 }
 
 // queryCommitments queries the database for commitments matching the passed
-// filter.
+// filter. If skipBrokenAnchors is set, the assets of an anchor whose commitment
+// can't be reconstructed are left out with a warning, instead of failing the
+// whole query.
 func (a *AssetStore) queryCommitments(ctx context.Context,
-	assetFilter QueryAssetFilters) ([]*tapfreighter.AnchoredCommitment,
-	error) {
+	assetFilter QueryAssetFilters,
+	skipBrokenAnchors bool) ([]*tapfreighter.AnchoredCommitment, error) {
 
 	var (
 		matchingAssets      []*asset.ChainAsset
@@ -2943,66 +2950,24 @@ func (a *AssetStore) queryCommitments(ctx context.Context,
 		map[wire.OutPoint]*commitment.TapCommitment,
 	)
 	for anchorPoint := range chainAnchorToAssets {
-		anchorUTXO := anchorPoints[anchorPoint]
-		anchoredAssets := chainAnchorToAssets[anchorPoint]
-		anchoredAltLeaves := anchorAltLeaves[anchorPoint]
-
-		// Fetch the asset leaves from each chain asset, and then
-		// build a Taproot Asset commitment from this set of assets.
-		fetchAsset := func(cAsset *asset.ChainAsset) *asset.Asset {
-			return cAsset.Asset
-		}
-
-		// Fetch the tap commitment version used for the anchor.
-		var commitmentVersion *commitment.TapCommitmentVersion
-		if anchorUTXO.RootVersion.Valid {
-			dbVersion := extractSqlInt16[uint8](
-				anchorUTXO.RootVersion,
-			)
-			commitmentVersion = fn.Ptr(
-				commitment.TapCommitmentVersion(dbVersion),
-			)
-		}
-
-		assets := fn.Map(anchoredAssets, fetchAsset)
-		tapCommitment, err := commitment.FromAssets(
-			commitmentVersion, assets...,
+		tapCommitment, err := reconstructCommitment(
+			anchorPoint, anchorPoints[anchorPoint],
+			chainAnchorToAssets[anchorPoint],
+			anchorAltLeaves[anchorPoint],
 		)
-		if err != nil {
+		switch {
+		// A coin listing skips an anchor whose commitment can't be
+		// reconstructed, so it can't block the coins of every other
+		// anchor.
+		case err != nil && skipBrokenAnchors:
+			log.Warnf("Skipping coins anchored at %v, unable to "+
+				"reconstruct its commitment: %v", anchorPoint,
+				err)
+
+			continue
+
+		case err != nil:
 			return nil, err
-		}
-
-		// The reconstructed commitment must be trimmed to match the
-		// on-chain commitment root in the case of a split send.
-		tapCommitment, err = commitment.TrimSplitWitnesses(
-			commitmentVersion, tapCommitment,
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		// The reconstructed commitment must also include any alt leaves
-		// included in the original commitment.
-		err = tapCommitment.MergeAltLeaves(anchoredAltLeaves)
-		if err != nil {
-			return nil, err
-		}
-
-		// Verify that the constructed Taproot Asset commitment matches
-		// the commitment root stored in the managed UTXO.
-		commitmentRoot := tapCommitment.TapscriptRoot(nil)
-
-		tapsend.LogCommitment(
-			"reconstructed input", int(anchorPoint.Index),
-			tapCommitment, &btcec.PublicKey{}, nil, nil,
-		)
-
-		anchorCommitmentRoot := anchorUTXO.TaprootAssetRoot
-		if !bytes.Equal(anchorCommitmentRoot, commitmentRoot[:]) {
-			return nil, fmt.Errorf("mismatch of managed utxo and "+
-				"constructed tap commitment root, "+
-				"utxoRoot=%x, reconstructedRoot=%x",
-				anchorCommitmentRoot, commitmentRoot[:])
 		}
 
 		anchorPointToCommitment[anchorPoint] = tapCommitment
@@ -3012,13 +2977,20 @@ func (a *AssetStore) queryCommitments(ctx context.Context,
 	// assets that are committed in the same outpoint, we can construct our
 	// final response.
 	selectedAssets := make(
-		[]*tapfreighter.AnchoredCommitment, len(matchingAssets),
+		[]*tapfreighter.AnchoredCommitment, 0, len(matchingAssets),
 	)
-	for i, matchingAsset := range matchingAssets {
+	for _, matchingAsset := range matchingAssets {
 		// Using the anchor point of the matching asset, we can obtain
 		// the UTXO that anchors things, and then the internal key from
 		// that.
 		anchorPoint := matchingAsset.AnchorOutpoint
+
+		// An anchor skipped above has no commitment, so none of its
+		// assets are returned.
+		tapCommitment, ok := anchorPointToCommitment[anchorPoint]
+		if !ok {
+			continue
+		}
 
 		anchorUTXO := anchorPoints[anchorPoint]
 		internalKey, err := btcec.ParsePubKey(anchorUTXO.RawKey)
@@ -3036,14 +3008,13 @@ func (a *AssetStore) queryCommitments(ctx context.Context,
 
 		// Verify that the tapscript sibling and commitment root match
 		// the merkle root in the managed UTXO.
-		tapCommitment := anchorPointToCommitment[anchorPoint]
 		merkleRoot := tapCommitment.TapscriptRoot(siblingHash)
 		if !bytes.Equal(anchorUTXO.MerkleRoot, merkleRoot[:]) {
 			return nil, fmt.Errorf("mismatch of managed utxo and " +
 				"constructed merkle root")
 		}
 
-		selectedAssets[i] = &tapfreighter.AnchoredCommitment{
+		anchored := &tapfreighter.AnchoredCommitment{
 			AnchorPoint:       anchorPoint,
 			AnchorOutputValue: btcutil.Amount(anchorUTXO.AmtSats),
 			InternalKey: keychain.KeyDescriptor{
@@ -3057,11 +3028,79 @@ func (a *AssetStore) queryCommitments(ctx context.Context,
 			},
 			TapscriptSibling: tapscriptSibling,
 			Asset:            matchingAsset.Asset,
-			Commitment:       anchorPointToCommitment[anchorPoint],
+			Commitment:       tapCommitment,
 		}
+		selectedAssets = append(selectedAssets, anchored)
 	}
 
 	return selectedAssets, nil
+}
+
+// reconstructCommitment rebuilds the Taproot Asset commitment of an anchor
+// output from the assets anchored there and the alt leaves its proofs disclose,
+// and checks it against the commitment root stored for the managed UTXO.
+func reconstructCommitment(anchorPoint wire.OutPoint, anchorUTXO AnchorPoint,
+	anchoredAssets []*asset.ChainAsset,
+	anchoredAltLeaves []asset.AltLeaf[asset.Asset]) (
+	*commitment.TapCommitment, error) {
+
+	// Fetch the asset leaves from each chain asset, and then build a
+	// Taproot Asset commitment from this set of assets.
+	fetchAsset := func(cAsset *asset.ChainAsset) *asset.Asset {
+		return cAsset.Asset
+	}
+
+	// Fetch the tap commitment version used for the anchor.
+	var commitmentVersion *commitment.TapCommitmentVersion
+	if anchorUTXO.RootVersion.Valid {
+		dbVersion := extractSqlInt16[uint8](anchorUTXO.RootVersion)
+		commitmentVersion = fn.Ptr(
+			commitment.TapCommitmentVersion(dbVersion),
+		)
+	}
+
+	assets := fn.Map(anchoredAssets, fetchAsset)
+	tapCommitment, err := commitment.FromAssets(
+		commitmentVersion, assets...,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// The reconstructed commitment must be trimmed to match the on-chain
+	// commitment root in the case of a split send.
+	tapCommitment, err = commitment.TrimSplitWitnesses(
+		commitmentVersion, tapCommitment,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// The reconstructed commitment must also include any alt leaves
+	// included in the original commitment.
+	err = tapCommitment.MergeAltLeaves(anchoredAltLeaves)
+	if err != nil {
+		return nil, err
+	}
+
+	// Verify that the constructed Taproot Asset commitment matches the
+	// commitment root stored in the managed UTXO.
+	commitmentRoot := tapCommitment.TapscriptRoot(nil)
+
+	tapsend.LogCommitment(
+		"reconstructed input", int(anchorPoint.Index),
+		tapCommitment, &btcec.PublicKey{}, nil, nil,
+	)
+
+	anchorCommitmentRoot := anchorUTXO.TaprootAssetRoot
+	if !bytes.Equal(anchorCommitmentRoot, commitmentRoot[:]) {
+		return nil, fmt.Errorf("mismatch of managed utxo and "+
+			"constructed tap commitment root, "+
+			"utxoRoot=%x, reconstructedRoot=%x",
+			anchorCommitmentRoot, commitmentRoot[:])
+	}
+
+	return tapCommitment, nil
 }
 
 // insertAssetTransferInput inserts a new asset transfer input into the DB.
