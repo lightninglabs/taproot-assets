@@ -3,6 +3,10 @@ package tapfreighter
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/internal/test"
 	"github.com/lightninglabs/taproot-assets/proof"
 	"github.com/lightninglabs/taproot-assets/tapdb/sqlc"
+	"github.com/lightninglabs/taproot-assets/tapnode"
 	"github.com/lightninglabs/taproot-assets/tapreorg"
 	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
@@ -590,6 +595,104 @@ func TestLocalProofBlobs(t *testing.T) {
 		t, []proof.Blob{{0x10}, {0x30}, {0x40}},
 		localProofBlobs(parcel, conf),
 	)
+}
+
+// verifyingChainBridge accepts every block header and serves mock chain
+// lookups, so proofs verify without a chain backend.
+type verifyingChainBridge struct {
+	tapnode.ChainBridge
+}
+
+func (v *verifyingChainBridge) VerifyBlock(context.Context, wire.BlockHeader,
+	uint32) error {
+
+	return nil
+}
+
+func (v *verifyingChainBridge) GenFileChainLookup(
+	*proof.File) asset.ChainLookup {
+
+	return proof.MockChainLookup
+}
+
+func (v *verifyingChainBridge) GenProofChainLookup(
+	*proof.Proof) (asset.ChainLookup, error) {
+
+	return proof.MockChainLookup, nil
+}
+
+// rebuildingPorterLog is an AnchoringLog whose rebuilt confirmation
+// carries the given final proofs.
+type rebuildingPorterLog struct {
+	AnchoringLog
+
+	finalProofs map[OutputIdentifier]*proof.AnnotatedProof
+}
+
+func (r *rebuildingPorterLog) RebuildConfirmEvent(_ context.Context,
+	_ *wire.MsgTx, _ chainhash.Hash, _, _ uint32, _ wire.BlockHeader,
+	_ proof.TxMerkleProof, _ string) (*AssetConfirmEvent, []*AssetBurn,
+	error) {
+
+	return &AssetConfirmEvent{FinalProofs: r.finalProofs}, nil, nil
+}
+
+func (r *rebuildingPorterLog) NotifyProofs(...proof.Blob) {}
+
+// TestImportConfirmedProofFilesKeepsVerifiedProofs checks that the final
+// proofs the porter keeps for delivery carry the locator metadata that
+// verification fills in, when the rebuilt proofs lack it.
+func TestImportConfirmedProofFilesKeepsVerifiedProofs(t *testing.T) {
+	t.Parallel()
+
+	proofHex, err := os.ReadFile(filepath.Join(
+		"..", "proof", "testdata", "proof-file.hex",
+	))
+	require.NoError(t, err)
+	blob, err := hex.DecodeString(strings.TrimSpace(string(proofHex)))
+	require.NoError(t, err)
+
+	var file proof.File
+	require.NoError(t, file.Decode(bytes.NewReader(blob)))
+	last, err := file.LastProof()
+	require.NoError(t, err)
+
+	// The rebuilt final proof carries no asset ID.
+	assetID := last.Asset.ID()
+	scriptKey := *last.Asset.ScriptKey.PubKey
+	key := NewOutputIdentifier(
+		assetID, last.InclusionProof.OutputIndex, scriptKey,
+	)
+	rebuilt := &proof.AnnotatedProof{
+		Locator: proof.Locator{
+			ScriptKey: scriptKey,
+		},
+		Blob: blob,
+	}
+
+	archive := &stubProofArchive{}
+	porter := NewChainPorter(&ChainPorterConfig{
+		ChainBridge:   &verifyingChainBridge{},
+		GroupVerifier: proof.MockGroupVerifier,
+		ProofWriter:   archive,
+		AnchoringLog: &rebuildingPorterLog{
+			finalProofs: map[OutputIdentifier]*proof.AnnotatedProof{
+				key: rebuilt,
+			},
+		},
+	})
+
+	_, witness := porterWitnessAt(t, &last.AnchorTx, 1, 100, 0)
+	pkg := &sendPackage{OutboundPkg: &OutboundParcel{}}
+	require.NoError(t, porter.importConfirmedProofFiles(
+		t.Context(), pkg, &witness,
+	))
+	require.Len(t, archive.imported, 1)
+
+	final, ok := pkg.FinalProofs[key]
+	require.True(t, ok)
+	require.NotNil(t, final.AssetID)
+	require.Equal(t, assetID, *final.AssetID)
 }
 
 // TestPorterSiteEvaluateCandidate pins the porter site's verdict:

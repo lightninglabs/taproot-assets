@@ -811,7 +811,9 @@ func (p *ChainPorter) importConfirmedProofFiles(ctx context.Context,
 		[]*proof.AnnotatedProof, 0,
 		len(conf.FinalProofs)+len(conf.PassiveAssetProofFiles),
 	)
+	finalKeys := make([]OutputIdentifier, 0, len(conf.FinalProofs))
 	for key := range conf.FinalProofs {
+		finalKeys = append(finalKeys, key)
 		proofs = append(proofs, conf.FinalProofs[key])
 	}
 	for assetID := range conf.PassiveAssetProofFiles {
@@ -852,10 +854,19 @@ func (p *ChainPorter) importConfirmedProofFiles(ctx context.Context,
 		return fmt.Errorf("unable to import proofs: %w", err)
 	}
 
-	// Stash the rebuilt event for the states that follow (manifest
+	// Stash the final proofs for the states that follow (manifest
 	// construction and proof transfer read from the archive, but
-	// event subscribers expect the final proofs).
-	pkg.FinalProofs = conf.FinalProofs
+	// event subscribers expect the final proofs). Verification
+	// enriched copies of the proofs, not the proofs themselves, so
+	// keep the copies: the first len(finalKeys) verified proofs, in
+	// the order of finalKeys.
+	finalProofs := make(
+		map[OutputIdentifier]*proof.AnnotatedProof, len(finalKeys),
+	)
+	for idx, key := range finalKeys {
+		finalProofs[key] = verified[idx].AnnotatedProof()
+	}
+	pkg.FinalProofs = finalProofs
 
 	// Notify the local proof subscribers, as the legacy confirmation
 	// path did from inside its store: the final proofs of the
