@@ -303,14 +303,17 @@ func TestIncomingRequestRateScale(t *testing.T) {
 	noLimit := fn.None[rfqmath.BigIntFixedPoint]()
 	noHint := fn.None[AssetRate]()
 
+	// The request helpers set the limit after construction, since the
+	// constructors reject a limit with a scale above MaxRateScale.
 	buyReq := func(limit fn.Option[rfqmath.BigIntFixedPoint],
 		hint fn.Option[AssetRate]) OutgoingMsg {
 
 		req, err := NewBuyRequest(
-			peer, spec, 100, fn.None[uint64](), limit, hint, "",
+			peer, spec, 100, fn.None[uint64](), noLimit, hint, "",
 			fn.None[ExecutionPolicy](),
 		)
 		require.NoError(t, err)
+		req.AssetRateLimit = limit
 
 		return req
 	}
@@ -320,10 +323,11 @@ func TestIncomingRequestRateScale(t *testing.T) {
 
 		req, err := NewSellRequest(
 			peer, spec, 100_000, fn.None[lnwire.MilliSatoshi](),
-			limit, hint, "", fn.None[ExecutionPolicy](),
+			noLimit, hint, "", fn.None[ExecutionPolicy](),
 			fn.None[lnwire.MilliSatoshi](),
 		)
 		require.NoError(t, err)
+		req.AssetRateLimit = limit
 
 		return req
 	}
@@ -376,6 +380,79 @@ func TestIncomingRequestRateScale(t *testing.T) {
 			}
 
 			require.ErrorContains(tt, err, tc.errStr)
+		})
+	}
+}
+
+// TestNewRequestRateLimitScale verifies that NewBuyRequest and NewSellRequest
+// reject an asset rate limit with a scale above MaxRateScale.
+func TestNewRequestRateLimitScale(t *testing.T) {
+	t.Parallel()
+
+	peer := route.Vertex{0x01}
+	spec := asset.NewSpecifierFromId(asset.ID{0xAA})
+
+	// limitAt returns a limit of 100k units per BTC expressed at the
+	// given scale.
+	limitAt := func(scale uint8) fn.Option[rfqmath.BigIntFixedPoint] {
+		return fn.Some(
+			rfqmath.NewBigIntFixedPoint(100_000, 0).ScaleTo(scale),
+		)
+	}
+
+	newBuyReq := func(scale uint8) error {
+		_, err := NewBuyRequest(
+			peer, spec, 100, fn.None[uint64](), limitAt(scale),
+			fn.None[AssetRate](), "", fn.None[ExecutionPolicy](),
+		)
+
+		return err
+	}
+
+	newSellReq := func(scale uint8) error {
+		_, err := NewSellRequest(
+			peer, spec, 100_000, fn.None[lnwire.MilliSatoshi](),
+			limitAt(scale), fn.None[AssetRate](), "",
+			fn.None[ExecutionPolicy](),
+			fn.None[lnwire.MilliSatoshi](),
+		)
+
+		return err
+	}
+
+	testCases := []struct {
+		name   string
+		err    error
+		errStr string
+	}{
+		{
+			name: "buy limit at max scale",
+			err:  newBuyReq(MaxRateScale),
+		},
+		{
+			name:   "buy limit above max scale",
+			err:    newBuyReq(MaxRateScale + 1),
+			errStr: "asset rate limit: scale 19 exceeds maximum",
+		},
+		{
+			name: "sell limit at max scale",
+			err:  newSellReq(MaxRateScale),
+		},
+		{
+			name:   "sell limit above max scale",
+			err:    newSellReq(MaxRateScale + 1),
+			errStr: "asset rate limit: scale 19 exceeds maximum",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(tt *testing.T) {
+			if tc.errStr == "" {
+				require.NoError(tt, tc.err)
+				return
+			}
+
+			require.ErrorContains(tt, tc.err, tc.errStr)
 		})
 	}
 }

@@ -148,7 +148,8 @@ func NewNegotiator(cfg NegotiatorCfg) (*Negotiator, error) {
 
 // getAssetRateHint queries the portfolio pilot for an asset rate hint based on
 // the provided order. Returns None if portfolio pilot is not configured, price
-// hints are disabled, or the query fails.
+// hints are disabled, the query fails, or the rate's scale exceeds
+// rfqmsg.MaxRateScale.
 func (n *Negotiator) getAssetRateHint(ctx context.Context, order Order,
 	assetAmount fn.Option[uint64],
 	paymentAmt fn.Option[lnwire.MilliSatoshi],
@@ -211,6 +212,16 @@ func (n *Negotiator) getAssetRateHint(ctx context.Context, order Order,
 		log.Warnf("Failed to query rate from portfolio pilot "+
 			"for outgoing request: (direction=%s, err=%v)",
 			direction.String(), err)
+		return fn.None[rfqmsg.AssetRate]()
+	}
+
+	// A peer drops a request carrying a rate with a scale above
+	// MaxRateScale, so we send the request without such a hint.
+	if assetRate.Rate.Scale > rfqmsg.MaxRateScale {
+		log.Warnf("Dropping rate hint from portfolio pilot for "+
+			"outgoing request: (direction=%s, scale=%d, "+
+			"max_scale=%d)", direction.String(),
+			assetRate.Rate.Scale, rfqmsg.MaxRateScale)
 		return fn.None[rfqmsg.AssetRate]()
 	}
 
@@ -440,6 +451,21 @@ func (n *Negotiator) HandleIncomingQuoteRequest(ctx context.Context,
 		var acceptErr error
 		fillAmount := resp.FillAmount()
 		resp.WhenAccept(func(assetRate rfqmsg.AssetRate) {
+			// A peer drops an accept carrying a rate with a scale
+			// above MaxRateScale, so we reject the request instead.
+			if assetRate.Rate.Scale > rfqmsg.MaxRateScale {
+				acceptErr = fmt.Errorf("accepted asset rate "+
+					"scale %d exceeds maximum of %d",
+					assetRate.Rate.Scale,
+					rfqmsg.MaxRateScale)
+				msg := rfqmsg.NewReject(
+					request.MsgPeer(), request.MsgID(),
+					customRejectErr(acceptErr),
+				)
+				sendOutgoingMsg(msg)
+				return
+			}
+
 			if sellReq != nil {
 				fillAmount, acceptErr = backedSellRequestFill(
 					sellReq, assetRate, fillAmount,
