@@ -20,10 +20,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// restoreCompatCommit is the pre-fix release used by
-// TestBtcHtlcForceCloseRestore. It is affected by issue 2393, and supports the
-// split-tree-v1 feature that the current build requires of its peers.
-const restoreCompatCommit = "v0.8.9"
+// restoreCompatVersion is the pre-fix release used by
+// TestBtcHtlcForceCloseRestore, built as litd v0.17.12 ships it. It is
+// affected by issue 2393, and supports the split-tree-v1 feature that the
+// current build requires of its peers.
+var restoreCompatVersion = compatVersion{
+	tag:       "v0.8.9",
+	lnd:       "v0.21.8-beta",
+	lndclient: "v0.21.0-2",
+}
 
 // testCustomChannelsBtcHtlcRemoteForceClose is a regression test for
 // https://github.com/lightninglabs/taproot-assets/issues/2393. Alice pays a
@@ -85,8 +90,8 @@ func testCustomChannelsBtcHtlcRemoteForceClose(ctx context.Context,
 // she is upgraded to the current build and restarted, the close is driven
 // to completion.
 func TestBtcHtlcForceCloseRestore(t *testing.T) {
-	oldBinary := buildCompatBinary(t, restoreCompatCommit)
-	t.Logf("Using compat binary for %s: %s", restoreCompatCommit,
+	oldBinary := buildCompatBinary(t, restoreCompatVersion)
+	t.Logf("Using compat binary for %s: %s", restoreCompatVersion.tag,
 		oldBinary)
 
 	runWithCompatHarness(t, func(ctx context.Context,
