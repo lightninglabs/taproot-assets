@@ -136,6 +136,17 @@ func SignAnchorInputs(ctx context.Context, pkt *psbt.Packet,
 		in := &pkt.Inputs[anchor.Index]
 		in.TaprootKeySpendSig = sig
 		in.SighashType = txscript.SigHashDefault
+
+		// The PSBT finalizer refuses an input whose final witness or
+		// script sig is set, even if empty. An empty one finalizes
+		// nothing, so it is cleared.
+		if len(in.FinalScriptWitness) == 0 {
+			in.FinalScriptWitness = nil
+		}
+		if len(in.FinalScriptSig) == 0 {
+			in.FinalScriptSig = nil
+		}
+
 		if err := psbt.Finalize(pkt, anchor.Index); err != nil {
 			return fmt.Errorf("error finalizing anchor input %d: "+
 				"%w", anchor.Index, err)

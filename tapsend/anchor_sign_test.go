@@ -101,6 +101,23 @@ func prevOutFetcher(pkt *psbt.Packet) *txscript.MultiPrevOutFetcher {
 	return txscript.NewMultiPrevOutFetcher(prevOuts)
 }
 
+// verifyAnchorInput makes sure the packet's anchor input carries a final
+// witness that is valid for the spent anchor output.
+func verifyAnchorInput(t *testing.T, pkt *psbt.Packet) {
+	finalTx, err := psbt.Extract(pkt)
+	require.NoError(t, err)
+
+	fetcher := prevOutFetcher(pkt)
+	vm, err := txscript.NewEngine(
+		pkt.Inputs[anchorInputIdx].WitnessUtxo.PkScript, finalTx,
+		anchorInputIdx, txscript.StandardVerifyFlags, nil,
+		txscript.NewTxSigHashes(finalTx, fetcher), anchorValue,
+		fetcher,
+	)
+	require.NoError(t, err)
+	require.NoError(t, vm.Execute())
+}
+
 // signer returns a PSBT signer that signs the anchor input with the
 // fixture's key and asserts that no other input carries signing information.
 func (f *anchorSignFixture) signer(t *testing.T) tapsend.PsbtSigner {
@@ -174,19 +191,41 @@ func TestSignAnchorInputs(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, callerIn, f.pkt.Inputs[0])
 
-		finalTx, err := psbt.Extract(f.pkt)
-		require.NoError(t, err)
-
-		fetcher := prevOutFetcher(f.pkt)
-		vm, err := txscript.NewEngine(
-			f.pkt.Inputs[anchorInputIdx].WitnessUtxo.PkScript,
-			finalTx, anchorInputIdx, txscript.StandardVerifyFlags,
-			nil, txscript.NewTxSigHashes(finalTx, fetcher),
-			anchorValue, fetcher,
-		)
-		require.NoError(t, err)
-		require.NoError(t, vm.Execute())
+		verifyAnchorInput(t, f.pkt)
 	})
+
+	// A decoded packet holds an empty final witness or script sig as an
+	// empty but non-nil slice. Such an input has no final witness, so it
+	// is selected and signed like any other unsigned anchor input.
+	emptyFinal := map[string]func(*psbt.PInput){
+		"empty final witness": func(in *psbt.PInput) {
+			in.FinalScriptWitness = []byte{}
+		},
+		"empty final script sig": func(in *psbt.PInput) {
+			in.FinalScriptSig = []byte{}
+		},
+	}
+	for name, setEmpty := range emptyFinal {
+		t.Run(name, func(t *testing.T) {
+			f := newAnchorSignFixture(t)
+			setEmpty(&f.pkt.Inputs[anchorInputIdx])
+
+			unsigned, err := tapsend.UnsignedAnchorInputs(
+				f.pkt, []*tappsbt.VPacket{f.vPkt},
+			)
+			require.NoError(t, err)
+			require.Equal(t, []int{anchorInputIdx}, unsigned)
+
+			err = tapsend.SignAnchorInputs(
+				ctx, f.pkt,
+				[]tapsend.OwnedAnchorInput{f.anchor}, 0,
+				f.signer(t),
+			)
+			require.NoError(t, err)
+
+			verifyAnchorInput(t, f.pkt)
+		})
+	}
 
 	t.Run("utxo mismatch", func(t *testing.T) {
 		f := newAnchorSignFixture(t)
