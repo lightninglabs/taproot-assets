@@ -574,16 +574,23 @@ func (s *Server) disconnectClient(stream *mailboxStream) error {
 	s.connectedStreamsMtx.Lock()
 	defer s.connectedStreamsMtx.Unlock()
 
-	_, ok := s.connectedStreams[stream.streamID]
-	if !ok {
-		// Already removed (e.g. by slow-subscriber eviction).
-		return nil
+	// The stream may already have been removed (e.g. by slow-subscriber
+	// eviction), in which case there's nothing left to abort.
+	if _, ok := s.connectedStreams[stream.streamID]; ok {
+		delete(s.connectedStreams, stream.streamID)
+		stream.abort()
 	}
 
-	delete(s.connectedStreams, stream.streamID)
-	stream.abort()
+	// The stream owns its event receiver from its creation on, but only
+	// registers it as a subscriber once the client has authenticated. So
+	// we stop it in any case, which is a no-op if it's already stopped.
+	s.msgEventsSubsMtx.Lock()
+	defer s.msgEventsSubsMtx.Unlock()
 
-	return s.RemoveSubscriber(stream.msgReceiver)
+	stream.msgReceiver.Stop()
+	delete(s.msgEventsSubs, stream.msgReceiver.ID())
+
+	return nil
 }
 
 // readIncomingStream reads incoming messages on a bidirectional stream and

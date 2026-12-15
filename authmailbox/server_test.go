@@ -548,6 +548,53 @@ func TestSlowSubscriberEviction(t *testing.T) {
 		healthyReceived.Load(), totalPublishes)
 }
 
+// TestDisconnectUnauthStreamStopsReceiver verifies that tearing down a stream
+// whose client never authenticated, and which thus never registered its event
+// receiver as a subscriber, still stops that receiver.
+func TestDisconnectUnauthStreamStopsReceiver(t *testing.T) {
+	t.Parallel()
+
+	srv := &Server{
+		msgEventsSubs: make(
+			map[uint64]*fn.EventReceiver[[]*Message],
+		),
+		connectedStreams: make(map[uint64]*mailboxStream),
+		cfg: &ServerConfig{
+			MsgStore: NewMockStore(),
+		},
+		ContextGuard: lfn.NewContextGuard(),
+	}
+	t.Cleanup(func() { _ = srv.Stop() })
+
+	stream, err := newMailboxStream(1, srv.Done())
+	require.NoError(t, err)
+
+	srv.connectedStreamsMtx.Lock()
+	srv.connectedStreams[stream.streamID] = stream
+	srv.connectedStreamsMtx.Unlock()
+
+	// A running queue accepts an item right away, a stopped one never
+	// does.
+	running := func(q *fn.ConcurrentQueue[[]*Message]) bool {
+		select {
+		case q.ChanIn() <- nil:
+			return true
+		case <-time.After(100 * time.Millisecond):
+			return false
+		}
+	}
+	require.True(t, running(stream.msgReceiver.NewItemCreated))
+
+	require.NoError(t, srv.disconnectClient(stream))
+
+	require.False(t, running(stream.msgReceiver.NewItemCreated))
+	require.False(t, running(stream.msgReceiver.ItemRemoved))
+
+	srv.connectedStreamsMtx.Lock()
+	require.Empty(t, srv.connectedStreams)
+	srv.connectedStreamsMtx.Unlock()
+}
+
 // mockAuthStream is a minimal serverStream implementation that records sent
 // messages, for testing handleAuthMessage without a live gRPC connection.
 type mockAuthStream struct {
