@@ -66,7 +66,11 @@ func FetchLeavesFromView(chainParams *address.ChainParams,
 		),
 	)
 
-	stxoFeatures := NewSTXOFeatures(features)
+	// The features of an existing channel only ever turn on, so a peer
+	// can't downgrade its new commitments by omitting its feature bits.
+	stxoFeatures := NewSTXOFeatures(features).Union(
+		CommitmentSTXOFeatures(prevState),
+	)
 
 	allocations, newCommitment, err := GenerateCommitmentAllocations(
 		prevState, in.ChannelState, chanAssetState, in.WhoseCommit,
@@ -279,7 +283,11 @@ func ApplyHtlcView(chainParams *address.ChainParams,
 		),
 	)
 
-	stxoFeatures := NewSTXOFeatures(features)
+	// The features of an existing channel only ever turn on, so a peer
+	// can't downgrade its new commitments by omitting its feature bits.
+	stxoFeatures := NewSTXOFeatures(features).Union(
+		CommitmentSTXOFeatures(prevState),
+	)
 
 	_, newCommitment, err := GenerateCommitmentAllocations(
 		prevState, in.ChannelState, chanAssetState, in.WhoseCommit,

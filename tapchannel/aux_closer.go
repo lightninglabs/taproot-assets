@@ -1230,7 +1230,11 @@ func (a *AuxChanCloser) buildCloseInfo(desc types.AuxCloseDesc,
 	features := a.cfg.AuxChanNegotiator.GetChannelFeatures(
 		lnwire.NewChanIDFromOutPoint(desc.ChanPoint),
 	)
-	stxoFeatures := NewSTXOFeatures(features)
+	// The features of an existing channel only ever turn on, so a peer
+	// can't downgrade the close by omitting its feature bits.
+	stxoFeatures := NewSTXOFeatures(features).Union(
+		CommitmentSTXOFeatures(commitState),
+	)
 	opts := stxoFeatures.CommitOpts()
 
 	// We can now add the witness for the OP_TRUE spend of the commitment
