@@ -123,7 +123,10 @@ func TestBtcHtlcForceCloseRestore(t *testing.T) {
 			[]*mintrpc.MintAssetRequest{{Asset: ccItestAsset}},
 		)
 		assetID := mintedAssets[0].AssetGenesis.AssetId
-		syncUniverses(t, alice, bob)
+
+		// The current build doesn't sync universes with an older one,
+		// so Bob imports the asset's issuance proof from Alice instead.
+		importIssuanceProof(t, alice, bob, mintedAssets[0])
 
 		chanPoint := openAssetChannel(ctx, ht, net, alice, bob, assetID)
 
