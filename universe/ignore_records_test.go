@@ -123,6 +123,32 @@ func TestSignedIgnoreTupleEncodeDecode(t *testing.T) {
 	})
 }
 
+// TestDecodeSignedIgnoreTupleEmptyScriptKey tests that an ignore tuple with the
+// all-zero empty script key, which isn't a valid public key, is refused on
+// decode.
+func TestDecodeSignedIgnoreTupleEmptyScriptKey(t *testing.T) {
+	t.Parallel()
+
+	tuple := IgnoreTuple{
+		PrevID: asset.PrevID{
+			OutPoint: test.RandOp(t),
+			ID:       asset.RandID(t),
+		},
+		Amount:      1,
+		BlockHeight: 100,
+	}
+
+	sig, err := schnorr.Sign(test.RandPrivKey(), make([]byte, 32))
+	require.NoError(t, err)
+
+	signed := NewSignedIgnoreTuple(tuple, IgnoreSig{Signature: *sig})
+	rawLeaf, err := signed.Bytes()
+	require.NoError(t, err)
+
+	_, err = DecodeSignedIgnoreTuple(rawLeaf)
+	require.ErrorContains(t, err, "empty key")
+}
+
 // TestGenSignedIgnore tests the GenSignedIgnore method of IgnoreTuple using a
 // table-driven style.
 func TestGenSignedIgnore(t *testing.T) {
