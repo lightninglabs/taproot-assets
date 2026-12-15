@@ -3,6 +3,7 @@ package vm
 import (
 	"context"
 	"errors"
+	"math"
 	"sort"
 	"testing"
 	"time"
@@ -926,6 +927,68 @@ func TestRelativeLockUnknownInputHeight(t *testing.T) {
 			}
 
 			require.ErrorContains(t, err, "unknown confirm height")
+		})
+	}
+}
+
+// TestAbsoluteLockTimeRange ensures that an absolute lock time that doesn't
+// fit a transaction's 32-bit lock time is rejected, while timestamp lock times
+// within that range are checked against the block time as before.
+func TestAbsoluteLockTimeRange(t *testing.T) {
+	t.Parallel()
+
+	const currentHeight = 1000
+
+	tests := []struct {
+		name        string
+		lockTime    uint64
+		unfinalized bool
+	}{{
+		name:     "matured timestamp",
+		lockTime: uint64(mockChainLookupMeanTime),
+	}, {
+		name:        "max uint32 timestamp",
+		lockTime:    math.MaxUint32,
+		unfinalized: true,
+	}, {
+		name:        "max uint32 plus one",
+		lockTime:    math.MaxUint32 + 1,
+		unfinalized: true,
+	}, {
+		name:        "high bit set",
+		lockTime:    1 << 63,
+		unfinalized: true,
+	}, {
+		name:        "max uint64",
+		lockTime:    math.MaxUint64,
+		unfinalized: true,
+	}}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			newAsset, _, inputs, _ := normalStateTransition(
+				t, currentHeight, 0, tc.lockTime, false, false,
+				false,
+			)
+
+			engine, err := New(
+				newAsset, nil, inputs,
+				WithChainLookup(&mockChainLookup{}),
+				WithBlockHeight(currentHeight),
+			)
+			require.NoError(t, err)
+
+			err = engine.Execute()
+			if !tc.unfinalized {
+				require.NoError(t, err)
+				return
+			}
+
+			var vmErr Error
+			require.ErrorAs(t, err, &vmErr)
+			require.Equal(t, ErrUnfinalizedAsset, vmErr.Kind)
 		})
 	}
 }

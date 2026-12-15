@@ -626,6 +626,16 @@ func checkLockTime(ctx context.Context, newAsset *asset.Asset,
 	// of.
 	if newAsset.LockTime != 0 {
 		switch {
+		// A transaction's lock time is 32 bits wide, so a larger value
+		// can never be satisfied. Rejecting it here also keeps the
+		// timestamp conversion below from overflowing into a negative
+		// time that would always pass.
+		case newAsset.LockTime > math.MaxUint32:
+			inner := fmt.Errorf("lock_time=%v exceeds max lock "+
+				"time %v", newAsset.LockTime,
+				uint32(math.MaxUint32))
+			return newErrInner(ErrUnfinalizedAsset, inner)
+
 		// If the lock time is a timestamp, we need to parse it as such
 		// and compare it to the current block height.
 		case newAsset.LockTime > txscript.LockTimeThreshold:
