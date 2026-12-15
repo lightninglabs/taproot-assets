@@ -1,6 +1,7 @@
 package address
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/taproot-assets/asset"
 	"github.com/lightninglabs/taproot-assets/commitment"
@@ -299,6 +301,40 @@ func NewTransferFromFragment(addr *AddrWithKeyInfo, block *wire.MsgBlock,
 			"transaction %s with %d outputs",
 			fragment.OutPoint.Index, fragment.OutPoint.Hash,
 			len(walletTx.TxOut))
+	}
+
+	// The sender anchors the assets under the internal key and tapscript
+	// sibling of the address, so the root of the fragment must produce
+	// the script of the output it names.
+	_, siblingHash, err := commitment.MaybeEncodeTapscriptPreimage(
+		addr.TapscriptSibling,
+	)
+	if err != nil {
+		return empty, fmt.Errorf("error encoding tapscript sibling: %w",
+			err)
+	}
+
+	merkleRoot := fragment.TaprootAssetRoot
+	if siblingHash != nil {
+		merkleRoot = asset.TapBranchHash(
+			fragment.TaprootAssetRoot, *siblingHash,
+		)
+	}
+
+	outputKey := txscript.ComputeTaprootOutputKey(
+		&addr.InternalKey, merkleRoot[:],
+	)
+	pkScript, err := txscript.PayToTaprootScript(outputKey)
+	if err != nil {
+		return empty, fmt.Errorf("error creating output script: %w",
+			err)
+	}
+
+	txOut := walletTx.TxOut[fragment.OutPoint.Index]
+	if !bytes.Equal(txOut.PkScript, pkScript) {
+		return empty, fmt.Errorf("taproot asset root %x doesn't "+
+			"match output %v", fragment.TaprootAssetRoot[:],
+			fragment.OutPoint)
 	}
 
 	return IncomingTransfer{

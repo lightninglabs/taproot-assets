@@ -887,6 +887,8 @@ func (r *v2Receiver) newTransferOf(height uint32, genesis *asset.Genesis,
 				DerivationMethod: derivationMethod,
 			},
 		},
+		TaprootAssetRoot: mockProof.AssetSnapshot.ScriptRoot.
+			TapscriptRoot(nil),
 	}
 
 	return fragment, mockProof
@@ -1078,6 +1080,7 @@ func (r *v2Receiver) newUndisclosedTransfer(
 				DerivationMethod: derivationMethod,
 			},
 		},
+		TaprootAssetRoot: tc.TapscriptRoot(nil),
 	}
 
 	return fragment, mockProof
@@ -2055,4 +2058,58 @@ func testV2ProofGroupMismatch(t *testing.T, otherFirst bool) {
 	})
 
 	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
+}
+
+// TestV2FragmentRootMismatch tests that the custodian creates neither an event
+// nor a managed UTXO for a send fragment whose Taproot Asset root doesn't
+// produce the script of its anchor output, and that a fragment for the same
+// output with the right root then completes the receive.
+func TestV2FragmentRootMismatch(t *testing.T) {
+	t.Parallel()
+
+	ctxb := context.Background()
+	h := newHarness(t, nil)
+	r := newV2Receiver(h)
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	subscriber := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	err := h.c.RegisterSubscriber(subscriber, false, time.Time{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, h.c.RemoveSubscriber(subscriber))
+	})
+
+	fragment, _ := r.newTransfer(100)
+	forged := *fragment
+	forged.TaprootAssetRoot = test.RandHash()
+	r.sendFragment(&forged)
+
+	require.Eventually(t, func() bool {
+		select {
+		case item := <-subscriber.NewItemCreated.ChanOut():
+			event, ok := item.(*tapcustody.AssetReceiveEvent)
+
+			return ok && event.Error != nil &&
+				event.OutPoint == fragment.OutPoint
+
+		default:
+			return false
+		}
+	}, eventTimeout, testPollInterval)
+
+	h.assertEventsPresent(0, address.StatusTransactionConfirmed)
+	_, err = h.assetDB.FetchManagedUTXO(ctxb, fragment.OutPoint)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	r.sendFragment(fragment)
+	h.assertEventsPresent(1, address.StatusCompleted)
+
+	utxo, err := h.assetDB.FetchManagedUTXO(ctxb, fragment.OutPoint)
+	require.NoError(t, err)
+	require.Equal(t, fragment.TaprootAssetRoot[:], utxo.TaprootAssetRoot)
 }
