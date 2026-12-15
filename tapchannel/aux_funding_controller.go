@@ -131,6 +131,13 @@ const (
 	// fundingFlowSweepInterval is the interval at which expired funding
 	// flows are reclaimed.
 	fundingFlowSweepInterval = time.Minute
+
+	// maxPendingPeerMsgs is the maximum number of peer messages that may
+	// wait in the funding controller's message queue behind its single
+	// event loop. Peers control how fast messages arrive, so once the
+	// backlog is full, the oldest waiting message is dropped. With
+	// messages of at most 64 KB, this caps the backlog at about 64 MB.
+	maxPendingPeerMsgs = 1024
 )
 
 // ErrorReporter is used to report an error back to the caller and/or peer that
@@ -416,7 +423,9 @@ type FundingController struct {
 
 // NewFundingController creates a new instance of the FundingController.
 func NewFundingController(cfg FundingControllerCfg) *FundingController {
-	msgs := fn.NewConcurrentQueue[msgmux.PeerMsg](fn.DefaultQueueSize)
+	msgs := fn.NewConcurrentQueue[msgmux.PeerMsg](
+		fn.DefaultQueueSize, fn.WithMaxOverflow(maxPendingPeerMsgs),
+	)
 	msgs.Start()
 	return &FundingController{
 		cfg:               cfg,

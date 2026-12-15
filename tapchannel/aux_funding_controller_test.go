@@ -832,3 +832,34 @@ func TestFundingControllerStop(t *testing.T) {
 	// A second stop must be a no-op instead of a double close.
 	require.NoError(t, f.Stop())
 }
+
+// TestFundingMsgQueueBounded ensures that the backlog of peer messages that
+// wait for the funding controller's event loop stays bounded, however many
+// messages a peer sends.
+func TestFundingMsgQueueBounded(t *testing.T) {
+	t.Parallel()
+
+	// The event loop isn't started, so no message is consumed.
+	f := NewFundingController(FundingControllerCfg{
+		ErrReporter: noopErrReporter{},
+	})
+	t.Cleanup(f.msgQueue.Stop)
+
+	ctx := context.Background()
+	peer := *test.RandPubKey(t)
+	pid := funding.PendingChanID{7}
+
+	numMsgs := fn.DefaultQueueSize + 2*maxPendingPeerMsgs
+	for i := 0; i < numMsgs; i++ {
+		require.True(t, f.SendMessage(ctx, msgmux.PeerMsg{
+			PeerPub: peer,
+			Message: cmsg.NewAssetFundingCreated(pid, nil),
+		}))
+	}
+
+	// Once the queue has taken in the last message, the backlog holds
+	// exactly as many messages as the cap allows.
+	require.Eventually(t, func() bool {
+		return f.msgQueue.OverflowLen() == maxPendingPeerMsgs
+	}, 5*time.Second, 10*time.Millisecond)
+}
