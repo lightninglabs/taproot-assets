@@ -2,6 +2,7 @@ package rfq
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"testing"
 	"time"
@@ -442,6 +443,9 @@ func TestHandleIncomingQuoteRequestError(t *testing.T) {
 	pilotErr := errors.New("pilot failure")
 	assetSpec := asset.NewSpecifierFromId(asset.ID{8, 8, 8})
 
+	id, err := rfqmsg.NewID()
+	require.NoError(t, err)
+
 	testCases := []struct {
 		name    string
 		request rfqmsg.Request
@@ -450,7 +454,7 @@ func TestHandleIncomingQuoteRequestError(t *testing.T) {
 			name: "buy request",
 			request: &rfqmsg.BuyRequest{
 				Peer:           route.Vertex{9, 9, 9},
-				ID:             rfqmsg.ID{7, 7, 7},
+				ID:             id,
 				AssetSpecifier: assetSpec,
 				AssetMaxAmt:    123,
 			},
@@ -459,7 +463,7 @@ func TestHandleIncomingQuoteRequestError(t *testing.T) {
 			name: "sell request",
 			request: &rfqmsg.SellRequest{
 				Peer:           route.Vertex{9, 9, 9},
-				ID:             rfqmsg.ID{7, 7, 7},
+				ID:             id,
 				AssetSpecifier: assetSpec,
 				PaymentMaxAmt:  lnwire.MilliSatoshi(123),
 			},
@@ -537,15 +541,118 @@ func TestHandleIncomingQuoteRequestError(t *testing.T) {
 	}
 }
 
+// TestHandleIncomingQuoteRequestNonAliasScid makes sure a quote request whose
+// ID yields an SCID that isn't an alias is rejected, even if the portfolio
+// pilot would accept it.
+func TestHandleIncomingQuoteRequestNonAliasScid(t *testing.T) {
+	t.Parallel()
+
+	// The request ID's SCID is that of a confirmed channel.
+	var id rfqmsg.ID
+	chanID := lnwire.ShortChannelID{BlockHeight: 800_000, TxIndex: 1}
+	binary.BigEndian.PutUint64(id[24:], chanID.ToUint64())
+
+	rate := rfqmsg.NewAssetRate(
+		rfqmath.NewBigIntFixedPoint(100, 0), time.Now().Add(time.Hour),
+	)
+	assetSpec := asset.NewSpecifierFromId(asset.ID{8, 8, 8})
+
+	testCases := []struct {
+		name    string
+		request rfqmsg.Request
+	}{{
+		name: "buy request",
+		request: &rfqmsg.BuyRequest{
+			Peer:           route.Vertex{9, 9, 9},
+			ID:             id,
+			AssetSpecifier: assetSpec,
+			AssetMaxAmt:    123,
+		},
+	}, {
+		name: "sell request",
+		request: &rfqmsg.SellRequest{
+			Peer:           route.Vertex{9, 9, 9},
+			ID:             id,
+			AssetSpecifier: assetSpec,
+			PaymentMaxAmt:  lnwire.MilliSatoshi(123_000),
+		},
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			outgoing := make(chan rfqmsg.OutgoingMsg, 1)
+			errChan := make(chan error, 1)
+
+			negotiator, err := NewNegotiator(NegotiatorCfg{
+				PortfolioPilot: &mockPortfolioPilot{
+					resp: NewAcceptResolveResp(
+						rate, fn.None[uint64](),
+					),
+				},
+				fetchChannel: func(_ context.Context,
+					_ asset.Specifier, peer *route.Vertex,
+					_ ChanIntention) (PeerChanMap, error) {
+
+					funded := []rfqmsg.JsonAssetUtxo{{}}
+					info := rfqmsg.JsonAssetChannel{
+						FundingAssets: funded,
+						RemoteBalance: 1_000,
+					}
+
+					return PeerChanMap{
+						*peer: {{AssetInfo: info}},
+					}, nil
+				},
+				OutgoingMessages: outgoing,
+				ErrChan:          errChan,
+			})
+			require.NoError(t, err)
+
+			err = negotiator.HandleIncomingQuoteRequest(
+				context.Background(), tc.request,
+			)
+			require.NoError(t, err)
+			negotiator.Wg.Wait()
+
+			select {
+			case msg := <-outgoing:
+				reject, ok := msg.(*rfqmsg.Reject)
+				require.True(t, ok, "expected reject message")
+				require.Equal(t, id, reject.MsgID())
+				require.Contains(
+					t, reject.Err.Val.Msg, "not an alias",
+				)
+
+			default:
+				t.Fatalf("expected reject message on " +
+					"outgoing channel")
+			}
+
+			select {
+			case err := <-errChan:
+				require.ErrorContains(t, err, "not an alias")
+
+			default:
+				t.Fatalf("expected error on errChan")
+			}
+		})
+	}
+}
+
 // TestSellRequestChannelAdmission verifies that incoming sell quotes require
 // matching channel backing and that accepted fills are capped by it.
 func TestSellRequestChannelAdmission(t *testing.T) {
 	t.Parallel()
 
 	peer := route.Vertex{9, 8, 7}
+	id, err := rfqmsg.NewID()
+	require.NoError(t, err)
+
 	request := &rfqmsg.SellRequest{
 		Peer:           peer,
-		ID:             rfqmsg.ID{6, 5, 4},
+		ID:             id,
 		AssetSpecifier: asset.NewSpecifierFromId(asset.ID{3, 2, 1}),
 		PaymentMaxAmt:  lnwire.MilliSatoshi(3_000_000_000),
 	}

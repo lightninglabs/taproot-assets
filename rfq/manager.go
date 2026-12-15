@@ -74,6 +74,10 @@ type ScidAliasManager interface {
 	// channel.
 	FetchBaseAlias(ctx context.Context,
 		alias lnwire.ShortChannelID) (lnwire.ShortChannelID, error)
+
+	// LocalAliases returns every SCID in the local alias store: the
+	// aliases of all channels and the base SCIDs they map to.
+	LocalAliases(ctx context.Context) ([]lnwire.ShortChannelID, error)
 }
 
 type (

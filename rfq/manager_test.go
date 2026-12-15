@@ -740,6 +740,10 @@ func (c *callTrace) record(name string) {
 type mockAliasManager struct {
 	failAdd bool
 
+	// aliases are the SCIDs the mock reports as already in the local alias
+	// store.
+	aliases []lnwire.ShortChannelID
+
 	// trace, if set, records each AddLocalAlias call.
 	trace *callTrace
 
@@ -772,6 +776,12 @@ func (m *mockAliasManager) FetchBaseAlias(_ context.Context,
 	_ lnwire.ShortChannelID) (lnwire.ShortChannelID, error) {
 
 	return lnwire.ShortChannelID{}, nil
+}
+
+func (m *mockAliasManager) LocalAliases(
+	_ context.Context) ([]lnwire.ShortChannelID, error) {
+
+	return m.aliases, nil
 }
 
 // newAliasTestManager creates a Manager wired up with the given channels and
@@ -1107,7 +1117,8 @@ func newOutgoingTestManager(t *testing.T, store PolicyStore,
 	require.NoError(t, err)
 
 	manager.orderHandler, err = NewOrderHandler(OrderHandlerCfg{
-		PolicyStore: store,
+		PolicyStore:  store,
+		AliasManager: aliasMgr,
 	})
 	require.NoError(t, err)
 
