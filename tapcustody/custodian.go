@@ -937,6 +937,15 @@ func (c *Custodian) receiveProofs(addr *address.Tap, op wire.OutPoint,
 		}
 	}
 
+	// Every proof of the output must verify before any of them is
+	// imported. Each import commits on its own, so a proof that only fails
+	// verification on its own import would leave the assets imported
+	// before it in an output that also commits to an asset we hold no
+	// valid proof for, which we could never spend.
+	if err := c.verifyReceiveProofs(proofs); err != nil {
+		return err
+	}
+
 	for _, addrProof := range proofs {
 		if err := c.importProof(addrProof); err != nil {
 			return err
@@ -1010,6 +1019,32 @@ func (c *Custodian) fetchProof(ctx context.Context, addr *address.Tap,
 		scriptKeyBytes, assetID[:])
 
 	return addrProof, nil
+}
+
+// verifyReceiveProofs fully verifies every received proof of a receive. Each
+// proof gets the same timeout as its import.
+func (c *Custodian) verifyReceiveProofs(
+	proofs []*proof.AnnotatedProof) error {
+
+	verifier := c.cfg.ProofVerifier
+	if verifier == nil {
+		verifier = &proof.BaseVerifier{}
+	}
+
+	for _, addrProof := range proofs {
+		ctx, cancel := c.CtxBlocking()
+		_, err := verifier.Verify(
+			ctx, bytes.NewReader(addrProof.Blob),
+			c.verifierCtx(ctx, nil),
+		)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("unable to verify received proof: "+
+				"%w", err)
+		}
+	}
+
+	return nil
 }
 
 // importProof verifies a received proof and takes the asset it proves into

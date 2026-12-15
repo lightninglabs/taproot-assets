@@ -2,6 +2,11 @@ package tapcustody
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/url"
+	"sync/atomic"
 	"testing"
 
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -10,8 +15,10 @@ import (
 	"github.com/lightninglabs/taproot-assets/address"
 	"github.com/lightninglabs/taproot-assets/asset"
 	"github.com/lightninglabs/taproot-assets/commitment"
+	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/internal/test"
 	"github.com/lightninglabs/taproot-assets/proof"
+	"github.com/lightninglabs/taproot-assets/tapreorg"
 	"github.com/lightningnetwork/lnd/tlv"
 	"github.com/stretchr/testify/require"
 )
@@ -281,4 +288,138 @@ func TestVerifyReceiveOutputMissingScriptKey(t *testing.T) {
 		Blob: blob,
 	}})
 	require.ErrorContains(t, err, "script key is missing")
+}
+
+// secondFailsVerifier accepts the first file it verifies like stubVerifier and
+// rejects every later one. It stands in for a receive whose second proof
+// discloses its leaf at the tip but has a history that fails verification.
+type secondFailsVerifier struct {
+	calls atomic.Int32
+}
+
+func (v *secondFailsVerifier) Verify(ctx context.Context, r io.Reader,
+	vCtx proof.VerifierCtx, opts ...proof.VerifyOption) (
+	*proof.AssetSnapshot, error) {
+
+	if v.calls.Add(1) > 1 {
+		return nil, fmt.Errorf("invalid proof history")
+	}
+
+	return stubVerifier{}.Verify(ctx, r, vCtx, opts...)
+}
+
+// TestReceiveProofsVerifiesAllBeforeImport makes sure a receive whose second
+// proof fails verification imports none of its proofs, so no asset is taken
+// into custody in an output that commits to an asset we hold no valid proof
+// for.
+func TestReceiveProofsVerifiesAllBeforeImport(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	version := commitment.TapCommitmentV2
+
+	newAsset := func() *asset.Asset {
+		a := asset.RandAsset(t, asset.Normal)
+		a.GroupKey = nil
+		a.PrevWitnesses = []asset.Witness{{PrevID: &asset.PrevID{}}}
+		return a
+	}
+	assets := []*asset.Asset{newAsset(), newAsset()}
+
+	tapCommitment, err := commitment.FromAssets(&version, assets...)
+	require.NoError(t, err)
+
+	addr := &address.Tap{
+		Version:          address.V2,
+		InternalKey:      *test.RandPubKey(t),
+		ProofCourierAddr: url.URL{Scheme: "mock", Host: "x"},
+	}
+	root := tapCommitment.TapscriptRoot(nil)
+	pkScript, err := txscript.PayToTaprootScript(
+		txscript.ComputeTaprootOutputKey(&addr.InternalKey, root[:]),
+	)
+	require.NoError(t, err)
+
+	anchorTx := wire.NewMsgTx(2)
+	anchorTx.AddTxIn(wire.NewTxIn(&wire.OutPoint{}, nil, nil))
+	anchorTx.AddTxOut(&wire.TxOut{Value: 1_000, PkScript: pkScript})
+	op := wire.OutPoint{Hash: anchorTx.TxHash()}
+
+	courier := proof.NewMockProofCourier()
+	outputs := make(map[asset.ID]address.AssetOutput)
+	locators := make([]proof.Locator, 0, len(assets))
+	for _, a := range assets {
+		_, assetProof, err := tapCommitment.Proof(
+			a.TapCommitmentKey(), a.AssetCommitmentKey(),
+		)
+		require.NoError(t, err)
+
+		p := proof.Proof{
+			BlockHeader: wire.BlockHeader{
+				Version:    1,
+				MerkleRoot: chainhash.Hash{0xaa, 0xbb},
+			},
+			BlockHeight: 700,
+			AnchorTx:    *anchorTx,
+			Asset:       *a,
+			InclusionProof: proof.TaprootProof{
+				InternalKey: &addr.InternalKey,
+				CommitmentProof: &proof.CommitmentProof{
+					Proof: *assetProof,
+				},
+			},
+		}
+		f, err := proof.NewFile(proof.V0, p)
+		require.NoError(t, err)
+
+		var buf bytes.Buffer
+		require.NoError(t, f.Encode(&buf))
+
+		loc := proof.Locator{
+			AssetID:   fn.Ptr(a.ID()),
+			ScriptKey: *a.ScriptKey.PubKey,
+			OutPoint:  &op,
+		}
+		locators = append(locators, loc)
+		require.NoError(t, courier.DeliverProof(
+			ctx, proof.Recipient{}, &proof.AnnotatedProof{
+				Locator:       loc,
+				Blob:          buf.Bytes(),
+				AssetSnapshot: &proof.AssetSnapshot{},
+			}, nil,
+		))
+		outputs[a.ID()] = address.AssetOutput{ScriptKey: a.ScriptKey}
+	}
+
+	archive, err := proof.NewFileArchiver(t.TempDir())
+	require.NoError(t, err)
+	registrar := tapreorg.NewMockRegistrar()
+	registrar.SetBestHeight(705)
+	c := NewCustodian(&Config{
+		ProofArchive:       archive,
+		AnchoringWatcher:   registrar,
+		AnchoringLog:       &archiveStakingLog{archive: archive},
+		AnchoringThreshold: 6,
+		ProofVerifier:      &secondFailsVerifier{},
+		ProofCourierDispatcher: &proof.MockProofCourierDispatcher{
+			Courier: courier,
+		},
+	})
+	t.Cleanup(c.proofSubscription.Stop)
+
+	// Drain the subscription channel so an import never blocks.
+	go func() {
+		for range c.proofSubscription.NewItemCreated.ChanOut() {
+		}
+	}()
+
+	err = c.receiveProofs(addr, op, outputs, 700)
+	require.ErrorContains(t, err, "invalid proof history")
+
+	// The receive was refused, so none of its assets may be in custody.
+	for _, loc := range locators {
+		has, err := archive.HasProof(ctx, loc)
+		require.NoError(t, err)
+		require.False(t, has)
+	}
 }
