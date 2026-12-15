@@ -298,6 +298,12 @@ func (a *Archive) UpsertProofLeaf(ctx context.Context, id Identifier,
 		return nil, err
 	}
 
+	// An asset without a script key can't be keyed or verified, so we
+	// refuse it before we look up its predecessor.
+	if newAsset.ScriptKey.PubKey == nil {
+		return nil, fmt.Errorf("proof asset has no script key")
+	}
+
 	// We'll first check to see if we already know of this leaf within the
 	// multiverse. If so, then we'll return the existing issuance proof.
 	issuanceProofs, err := a.cfg.Multiverse.FetchProofLeaf(ctx, id, key)
@@ -575,6 +581,12 @@ func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 		assetProof, err := item.Leaf.DecodedProof()
 		if err != nil {
 			return fmt.Errorf("unable to decode proof: %w", err)
+		}
+
+		// An asset without a script key can't be keyed or verified,
+		// so we refuse it before we look up its predecessor.
+		if item.Leaf.Asset.ScriptKey.PubKey == nil {
+			return fmt.Errorf("proof asset has no script key")
 		}
 
 		// Any group anchor issuance proof must have a group key reveal
