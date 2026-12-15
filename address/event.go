@@ -355,9 +355,16 @@ type EventStorage interface {
 	// GetOrCreateEvent creates a new address event for the given status,
 	// address and transaction. If an event for that address and transaction
 	// already exists, then the status and transaction information is
-	// updated instead.
+	// updated instead, and its outputs are left unchanged.
 	GetOrCreateEvent(ctx context.Context, status Status,
 		transfer IncomingTransfer) (*Event, error)
+
+	// SetEventOutputs replaces the outputs of the address event of the
+	// given address and outpoint with the given outputs, and returns the
+	// updated event.
+	SetEventOutputs(ctx context.Context, addr *AddrWithKeyInfo,
+		outpoint wire.OutPoint,
+		outputs map[asset.ID]AssetOutput) (*Event, error)
 
 	// QueryAddrEvents returns a list of event that match the given query
 	// parameters.

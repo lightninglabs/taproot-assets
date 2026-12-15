@@ -318,22 +318,35 @@ func TestReceiveProofsVerifiesAllBeforeImport(t *testing.T) {
 	ctx := context.Background()
 	version := commitment.TapCommitmentV2
 
+	// Both assets belong to the group of a V2 address and carry the script
+	// keys the address derives for them, so the receive passes the checks
+	// against its fragment and only full verification refuses it.
+	addr := &address.Tap{
+		Version:          address.V2,
+		GroupKey:         test.RandPubKey(t),
+		ScriptKey:        *test.RandPubKey(t),
+		InternalKey:      *test.RandPubKey(t),
+		ProofCourierAddr: url.URL{Scheme: "mock", Host: "x"},
+	}
+
 	newAsset := func() *asset.Asset {
 		a := asset.RandAsset(t, asset.Normal)
-		a.GroupKey = nil
+		a.GroupKey = &asset.GroupKey{GroupPubKey: *addr.GroupKey}
 		a.PrevWitnesses = []asset.Witness{{PrevID: &asset.PrevID{}}}
+
+		scriptKey, err := asset.DeriveUniqueScriptKey(
+			addr.ScriptKey, a.ID(),
+			asset.ScriptKeyDerivationUniquePedersen,
+		)
+		require.NoError(t, err)
+		a.ScriptKey = scriptKey
+
 		return a
 	}
 	assets := []*asset.Asset{newAsset(), newAsset()}
 
 	tapCommitment, err := commitment.FromAssets(&version, assets...)
 	require.NoError(t, err)
-
-	addr := &address.Tap{
-		Version:          address.V2,
-		InternalKey:      *test.RandPubKey(t),
-		ProofCourierAddr: url.URL{Scheme: "mock", Host: "x"},
-	}
 	root := tapCommitment.TapscriptRoot(nil)
 	pkScript, err := txscript.PayToTaprootScript(
 		txscript.ComputeTaprootOutputKey(&addr.InternalKey, root[:]),
@@ -388,7 +401,10 @@ func TestReceiveProofsVerifiesAllBeforeImport(t *testing.T) {
 				AssetSnapshot: &proof.AssetSnapshot{},
 			}, nil,
 		))
-		outputs[a.ID()] = address.AssetOutput{ScriptKey: a.ScriptKey}
+		outputs[a.ID()] = address.AssetOutput{
+			Amount:    a.Amount,
+			ScriptKey: a.ScriptKey,
+		}
 	}
 
 	archive, err := proof.NewFileArchiver(t.TempDir())
@@ -413,7 +429,9 @@ func TestReceiveProofsVerifiesAllBeforeImport(t *testing.T) {
 		}
 	}()
 
-	err = c.receiveProofs(addr, op, outputs, 700)
+	err = c.receiveProofs(
+		&address.AddrWithKeyInfo{Tap: addr}, op, outputs, 700,
+	)
 	require.ErrorContains(t, err, "invalid proof history")
 
 	// The receive was refused, so none of its assets may be in custody.

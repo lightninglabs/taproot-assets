@@ -175,6 +175,9 @@ type AddrBook interface {
 	UpsertAddrEventOutput(ctx context.Context,
 		arg UpsertAddrEventOutput) (int64, error)
 
+	// DeleteAddrEventOutputs deletes all outputs of an address event.
+	DeleteAddrEventOutputs(ctx context.Context, addrEventID int64) error
+
 	// UpsertAddrEventProof inserts a new or updates an existing address
 	// event proof and returns the primary key.
 	UpsertAddrEventProof(ctx context.Context,
@@ -818,7 +821,8 @@ func (t *TapAddressBook) InsertScriptKey(ctx context.Context,
 
 // GetOrCreateEvent creates a new address event for the given status, address
 // and transaction. If an event for that address and transaction already exists,
-// then the status and transaction information is updated instead.
+// then the status and transaction information is updated instead, and its
+// outputs are left unchanged.
 func (t *TapAddressBook) GetOrCreateEvent(ctx context.Context,
 	status address.Status, xfer address.IncomingTransfer) (*address.Event,
 	error) {
@@ -909,44 +913,18 @@ func (t *TapAddressBook) GetOrCreateEvent(ctx context.Context,
 				err)
 		}
 
-		// Upsert the address event outputs.
-		for assetID, output := range xfer.Outputs {
-			scriptKey := output.ScriptKey
-			scriptKeyBytes := scriptKey.PubKey.SerializeCompressed()
-			internalKeyID, err := insertInternalKey(
-				ctx, db, scriptKey.RawKey,
-			)
+		// The outputs of an event are only written when it is created.
+		// Those of an existing event can only be replaced through
+		// SetEventOutputs.
+		dbOutputs, err := db.FetchAddrEventOutputs(ctx, eventID)
+		if err != nil {
+			return fmt.Errorf("error fetching address event "+
+				"outputs: %w", err)
+		}
+		if len(dbOutputs) == 0 {
+			err = upsertEventOutputs(ctx, db, eventID, xfer.Outputs)
 			if err != nil {
-				return fmt.Errorf("error inserting internal "+
-					"key: %w", err)
-			}
-
-			scriptKeyID, err := db.UpsertScriptKey(
-				ctx, NewScriptKey{
-					InternalKeyID:    internalKeyID,
-					TweakedScriptKey: scriptKeyBytes,
-					Tweak:            scriptKey.Tweak,
-					KeyType: sqlInt16(
-						scriptKey.Type,
-					),
-				},
-			)
-			if err != nil {
-				return fmt.Errorf("error upserting script "+
-					"key: %w", err)
-			}
-
-			_, err = db.UpsertAddrEventOutput(
-				ctx, UpsertAddrEventOutput{
-					AddrEventID: eventID,
-					Amount:      int64(output.Amount),
-					AssetID:     assetID[:],
-					ScriptKeyID: scriptKeyID,
-				},
-			)
-			if err != nil {
-				return fmt.Errorf("error upserting address "+
-					"event output: %w", err)
+				return err
 			}
 		}
 
@@ -958,6 +936,88 @@ func (t *TapAddressBook) GetOrCreateEvent(ctx context.Context,
 	}
 
 	return event, nil
+}
+
+// SetEventOutputs replaces the outputs of the address event of the given
+// address and outpoint with the given outputs, and returns the updated event.
+func (t *TapAddressBook) SetEventOutputs(ctx context.Context,
+	addr *address.AddrWithKeyInfo, outpoint wire.OutPoint,
+	outputs map[asset.ID]address.AssetOutput) (*address.Event, error) {
+
+	var (
+		writeTxOpts AddrBookTxOptions
+		event       *address.Event
+	)
+	dbErr := t.db.ExecTx(ctx, &writeTxOpts, func(db AddrBook) error {
+		existing, err := fetchEventByOutpoint(ctx, db, addr, outpoint)
+		if err != nil {
+			return err
+		}
+
+		err = db.DeleteAddrEventOutputs(ctx, existing.ID)
+		if err != nil {
+			return fmt.Errorf("error deleting address event "+
+				"outputs: %w", err)
+		}
+
+		err = upsertEventOutputs(ctx, db, existing.ID, outputs)
+		if err != nil {
+			return err
+		}
+
+		event, err = fetchEvent(ctx, db, existing.ID, addr)
+		return err
+	})
+	switch {
+	case errors.Is(dbErr, sql.ErrNoRows):
+		return nil, address.ErrNoEvent
+
+	case dbErr != nil:
+		return nil, dbErr
+	}
+
+	return event, nil
+}
+
+// upsertEventOutputs upserts the given outputs, and their script keys, for the
+// address event with the given ID.
+func upsertEventOutputs(ctx context.Context, db AddrBook, eventID int64,
+	outputs map[asset.ID]address.AssetOutput) error {
+
+	for assetID, output := range outputs {
+		scriptKey := output.ScriptKey
+		scriptKeyBytes := scriptKey.PubKey.SerializeCompressed()
+		internalKeyID, err := insertInternalKey(
+			ctx, db, scriptKey.RawKey,
+		)
+		if err != nil {
+			return fmt.Errorf("error inserting internal key: %w",
+				err)
+		}
+
+		scriptKeyID, err := db.UpsertScriptKey(ctx, NewScriptKey{
+			InternalKeyID:    internalKeyID,
+			TweakedScriptKey: scriptKeyBytes,
+			Tweak:            scriptKey.Tweak,
+			KeyType:          sqlInt16(scriptKey.Type),
+		})
+		if err != nil {
+			return fmt.Errorf("error upserting script key: %w", err)
+		}
+
+		_, err = db.UpsertAddrEventOutput(ctx, UpsertAddrEventOutput{
+			AddrEventID: eventID,
+			Amount:      int64(output.Amount),
+			AssetID:     assetID[:],
+			ScriptKeyID: scriptKeyID,
+		})
+		if err != nil {
+			return fmt.Errorf("error upserting address event "+
+				"output: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // QueryEvent returns a single address event by its address and outpoint.

@@ -85,6 +85,7 @@ type Querier interface {
 	// either.
 	CountStuckReorgAnchorings(ctx context.Context) (int64, error)
 	CountUnconfirmedAssets(ctx context.Context, arg CountUnconfirmedAssetsParams) (int64, error)
+	DeleteAddrEventOutputs(ctx context.Context, addrEventID int64) error
 	// The events' materialized custody references. On abandonment the
 	// proof and asset rows they point at are deleted, so the references
 	// must go first; the events themselves and their expected-output

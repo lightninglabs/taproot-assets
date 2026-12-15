@@ -830,11 +830,21 @@ func (b *Book) LastEventHeightByVersion(ctx context.Context,
 
 // GetOrCreateEvent creates a new address event for the given status, address
 // and transaction. If an event for that address and transaction already exists,
-// then the status and transaction information is updated instead.
+// then the status and transaction information is updated instead, and its
+// outputs are left unchanged.
 func (b *Book) GetOrCreateEvent(ctx context.Context, status Status,
 	transfer IncomingTransfer) (*Event, error) {
 
 	return b.cfg.Store.GetOrCreateEvent(ctx, status, transfer)
+}
+
+// SetEventOutputs replaces the outputs of the address event of the given
+// address and outpoint with the given outputs, and returns the updated event.
+func (b *Book) SetEventOutputs(ctx context.Context, addr *AddrWithKeyInfo,
+	outpoint wire.OutPoint, outputs map[asset.ID]AssetOutput) (*Event,
+	error) {
+
+	return b.cfg.Store.SetEventOutputs(ctx, addr, outpoint, outputs)
 }
 
 // QueryEvent returns a single address event by its address and outpoint.
