@@ -17,6 +17,7 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/taproot-assets/address"
 	"github.com/lightninglabs/taproot-assets/asset"
+	"github.com/lightninglabs/taproot-assets/commitment"
 	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/proof"
 	"github.com/lightninglabs/taproot-assets/tapchannelmsg"
@@ -2966,9 +2967,11 @@ func (a *AuxSweeper) sweepContracts(inputs []input.Input,
 // derived from the transaction itself rather than an assumed layout: lnd
 // places any required outputs (pre-signed second level HTLC outputs) first,
 // appends the shared asset output after those, and omits the change output
-// entirely when it would be dust.
+// entirely when it would be dust. The given packets are those anchored in the
+// sweep transaction.
 func sweepExclusionProofGen(sweepTx *wire.MsgTx,
-	changeAddr lnwallet.AddrWithKey) tapsend.ExclusionProofGenerator {
+	changeAddr lnwallet.AddrWithKey,
+	vPkts []*tappsbt.VPacket) tapsend.ExclusionProofGenerator {
 
 	changeInternalKey := changeAddr.InternalKey
 
@@ -2991,19 +2994,29 @@ func sweepExclusionProofGen(sweepTx *wire.MsgTx,
 				continue
 			}
 
-			// The only non-asset P2TR output we know how to prove
-			// exclusion for is the BIP-86 change output. Any
-			// other P2TR output (a foreign required output
-			// co-batched by the sweeper) can't be proven, so we
-			// reject the sweep instead of producing invalid
-			// proofs.
+			// Besides the BIP-86 change output, the only non-asset
+			// P2TR outputs we know how to prove exclusion for are
+			// plain second level HTLC outputs that share the
+			// script tree of an asset output. Any other P2TR
+			// output (a foreign required output co-batched by the
+			// sweeper) can't be proven, so we reject the sweep
+			// instead of producing invalid proofs.
 			isChange := bytes.Equal(
 				txOut.PkScript, changeAddr.DeliveryAddress,
 			)
 			if !isChange {
-				return fmt.Errorf("unable to create "+
-					"exclusion proof for unknown P2TR "+
-					"output %d of sweep tx", idx)
+				eProof, err := plainSiblingProof(
+					outputIndex, txOut.PkScript, vPkts,
+				)
+				if err != nil {
+					return err
+				}
+
+				target.ExclusionProofs = append(
+					target.ExclusionProofs, *eProof,
+				)
+
+				continue
 			}
 
 			iKey, err := changeInternalKey.UnwrapOrErr(
@@ -3027,6 +3040,56 @@ func sweepExclusionProofGen(sweepTx *wire.MsgTx,
 
 		return nil
 	}
+}
+
+// plainSiblingProof returns an exclusion proof for the sweep output with the
+// given index and pkScript, if that output commits to the anchor internal key
+// and tapscript sibling leaf of one of the outputs of the given packets alone.
+// All second level HTLC outputs of a commitment share a script tree, and an
+// asset second level output only adds its asset commitment next to the leaf
+// of that tree. So this proves the plain second level output of a BTC-only
+// HTLC that lnd batches with the second level output of an asset HTLC of the
+// same commitment. Matching the full pkScript makes the proof exact.
+func plainSiblingProof(outputIndex uint32, pkScript []byte,
+	vPkts []*tappsbt.VPacket) (*proof.TaprootProof, error) {
+
+	for _, vPkt := range vPkts {
+		for _, vOut := range vPkt.Outputs {
+			sibling := vOut.AnchorOutputTapscriptSibling
+			if vOut.AnchorOutputInternalKey == nil ||
+				sibling.IsEmpty() ||
+				sibling.Type() != commitment.LeafPreimage {
+
+				continue
+			}
+
+			eProof := proof.TaprootProof{
+				OutputIndex: outputIndex,
+				InternalKey: vOut.AnchorOutputInternalKey,
+				TapscriptProof: &proof.TapscriptProof{
+					TapPreimage1: sibling,
+				},
+			}
+			taprootKey, err := eProof.DeriveByTapscriptProof()
+			if err != nil {
+				return nil, fmt.Errorf("unable to derive "+
+					"plain sibling output key: %w", err)
+			}
+			plainScript, err := txscript.PayToTaprootScript(
+				taprootKey,
+			)
+			if err != nil {
+				return nil, err
+			}
+
+			if bytes.Equal(pkScript, plainScript) {
+				return &eProof, nil
+			}
+		}
+	}
+
+	return nil, fmt.Errorf("unable to create exclusion proof for "+
+		"unknown P2TR output %d of sweep tx", outputIndex)
 }
 
 // reanchorDirectSweeps points the direct (non pre-signed) sweep packets at
@@ -3204,7 +3267,7 @@ func (a *AuxSweeper) registerAndBroadcastSweep(req *sweep.BumpRequest,
 	// the exclusion proofs we need from the outputs of the final sweep
 	// transaction itself.
 	exclusionCreator := sweepExclusionProofGen(
-		sweepTx, req.DeliveryAddress,
+		sweepTx, req.DeliveryAddress, vPkts.allPkts(),
 	)
 
 	// Before we ship off the packet, we'll update the transition proof for
