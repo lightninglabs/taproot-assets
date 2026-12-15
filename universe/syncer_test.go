@@ -188,10 +188,11 @@ func TestDiffLeafEntries_RemoteSubsetIsNoop(t *testing.T) {
 	require.Empty(t, diff)
 }
 
-// pagedRemote is a DiffEngine that serves the pages of roots produced by the
-// given function, and counts the pages it serves.
+// pagedRemote is a DiffEngine that serves the pages of roots and leaf entries
+// produced by the given functions, and counts the pages it serves.
 type pagedRemote struct {
 	rootPage func(page int, q RootNodesQuery) []Root
+	leafPage func(page int, q UniverseLeafKeysQuery) []LeafEntry
 	pages    int
 }
 
@@ -206,10 +207,11 @@ func (p *pagedRemote) RootNodes(_ context.Context,
 	return p.rootPage(p.pages, q), nil
 }
 
-func (p *pagedRemote) UniverseLeafKeys(context.Context,
-	UniverseLeafKeysQuery) ([]LeafEntry, error) {
+func (p *pagedRemote) UniverseLeafKeys(_ context.Context,
+	q UniverseLeafKeysQuery) ([]LeafEntry, error) {
 
-	return nil, nil
+	p.pages++
+	return p.leafPage(p.pages, q), nil
 }
 
 func (p *pagedRemote) FetchProofLeaf(context.Context, Identifier,
@@ -300,6 +302,74 @@ func TestFetchAllRootsBounded(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Len(t, roots, tc.numRoots)
+		})
+	}
+}
+
+// TestFetchAllLeafEntriesBounded tests that fetchAllLeafEntries enumerates the
+// leaf keys of a remote that pages them honestly, including short pages before
+// the end, and refuses a remote that serves a page beyond the requested limit
+// or never ends.
+func TestFetchAllLeafEntriesBounded(t *testing.T) {
+	t.Parallel()
+
+	syncer := NewSimpleSyncer(SimpleSyncCfg{
+		LocalRegistrar: noopRegistrar{},
+		SyncBatchSize:  50,
+	})
+
+	testCases := []struct {
+		name       string
+		leafPage   func(page int, q UniverseLeafKeysQuery) []LeafEntry
+		pages      int
+		numEntries int
+		err        string
+	}{{
+		name: "honest",
+		leafPage: func(page int, q UniverseLeafKeysQuery) []LeafEntry {
+			switch page {
+			case 2:
+				return make([]LeafEntry, 1)
+			case 4:
+				return nil
+			default:
+				return make([]LeafEntry, q.Limit)
+			}
+		},
+		pages:      4,
+		numEntries: 2*int(defaultPageSize) + 1,
+	}, {
+		name: "oversized page",
+		leafPage: func(_ int, q UniverseLeafKeysQuery) []LeafEntry {
+			return make([]LeafEntry, q.Limit+1)
+		},
+		pages: 1,
+		err:   "exceeds requested limit",
+	}, {
+		name: "endless",
+		leafPage: func(int, UniverseLeafKeysQuery) []LeafEntry {
+			return make([]LeafEntry, 1)
+		},
+		pages: maxLeafKeyPages,
+		err:   "exceeded",
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := &pagedRemote{leafPage: tc.leafPage}
+			entries, err := syncer.fetchAllLeafEntries(
+				context.Background(), remote, Identifier{},
+				maxLeafKeyPages,
+			)
+			require.Equal(t, tc.pages, remote.pages)
+
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+
+			require.NoError(t, err)
+			require.Len(t, entries, tc.numEntries)
 		})
 	}
 }

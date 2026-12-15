@@ -24,6 +24,11 @@ const (
 	// single root enumeration of a remote universe, which bounds it at
 	// about 512k universes.
 	maxRootPages = 1_000
+
+	// maxLeafKeyPages is the maximum number of pages of leaf keys we fetch
+	// in a single leaf key enumeration of a remote universe, which bounds
+	// it at about 2M leaves.
+	maxLeafKeyPages = 4_000
 )
 
 var (
@@ -413,13 +418,16 @@ func (s *SimpleSyncer) syncRoot(ctx context.Context, remoteRoot Root,
 		localEntries  []LeafEntry
 	)
 
-	remoteEntries, err = s.fetchAllLeafEntries(ctx, diffEngine, uniID)
+	remoteEntries, err = s.fetchAllLeafEntries(
+		ctx, diffEngine, uniID, maxLeafKeyPages,
+	)
 	if err != nil {
 		return err
 	}
 
+	// Our own universe isn't bounded, so its size doesn't fail a sync.
 	localEntries, err = s.fetchAllLeafEntries(
-		ctx, s.cfg.LocalDiffEngine, uniID,
+		ctx, s.cfg.LocalDiffEngine, uniID, 0,
 	)
 	if err != nil {
 		return err
@@ -850,15 +858,23 @@ func (s *SimpleSyncer) fetchAllRoots(ctx context.Context,
 // exposes for the given universe, paginating until a page comes back
 // empty. Each entry pairs the leaf's universe key with the MS-SMT
 // node hash committing to its content (unpopulated for entries
-// sourced from a peer whose wire schema predates the field).
+// sourced from a peer whose wire schema predates the field). It fails
+// after maxPages pages, unless maxPages is zero.
 func (s *SimpleSyncer) fetchAllLeafEntries(ctx context.Context,
-	diffEngine DiffEngine, uniID Identifier) ([]LeafEntry, error) {
+	diffEngine DiffEngine, uniID Identifier,
+	maxPages int) ([]LeafEntry, error) {
 
 	offset := int32(0)
 	pageSize := defaultPageSize
 	entries := make([]LeafEntry, 0)
 
-	for {
+	for pages := 0; ; pages++ {
+		if maxPages > 0 && pages >= maxPages {
+			return nil, fmt.Errorf("leaf key enumeration of %v "+
+				"exceeded %d pages", uniID.StringForLog(),
+				maxPages)
+		}
+
 		page, err := diffEngine.UniverseLeafKeys(
 			ctx, UniverseLeafKeysQuery{
 				Id:            uniID,
@@ -873,6 +889,13 @@ func (s *SimpleSyncer) fetchAllLeafEntries(ctx context.Context,
 
 		if len(page) == 0 {
 			break
+		}
+
+		// A remote may ignore the requested limit, so we refuse an
+		// oversized page before we retain it.
+		if len(page) > int(pageSize) {
+			return nil, fmt.Errorf("leaf key page at offset %d "+
+				"exceeds requested limit %d", offset, pageSize)
 		}
 
 		entries = append(entries, page...)
