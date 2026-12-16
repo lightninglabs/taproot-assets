@@ -63,10 +63,13 @@ func (e *encodeOnce) run() {
 	e.encoded = buf.Bytes()
 }
 
+// size returns the length of the value's encoding. A size function can't
+// return an error, so on an encoding error it returns zero and leaves the
+// error to encode, which the stream calls next.
 func (e *encodeOnce) size() uint64 {
 	e.run()
 	if e.err != nil {
-		panic(e.err)
+		return 0
 	}
 	return uint64(len(e.encoded))
 }

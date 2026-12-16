@@ -1277,6 +1277,24 @@ func TestDecodeAsset(t *testing.T) {
 	t.Logf("Decoded asset: %v", string(assetJSON))
 }
 
+// TestNestedEncodeError tests that encoding an asset that nests a root asset
+// without a script key returns the nested encoding error.
+func TestNestedEncodeError(t *testing.T) {
+	t.Parallel()
+
+	rootNoKey := testRootAsset.Copy()
+	rootNoKey.ScriptKey = ScriptKey{}
+
+	split := testSplitAsset.Copy()
+	split.PrevWitnesses[0].SplitCommitment = &SplitCommitment{
+		Proof:     *mssmt.RandProof(t),
+		RootAsset: *rootNoKey,
+	}
+
+	var buf bytes.Buffer
+	require.ErrorContains(t, split.Encode(&buf), "public key cannot be nil")
+}
+
 // TestSpecifierEqual tests the Specifier.Equal method for all possible cases.
 func TestSpecifierEqual(t *testing.T) {
 	id1 := ID{1, 2, 3}
