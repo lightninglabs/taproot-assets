@@ -6,6 +6,10 @@ our own requests. By default tapd uses a built-in pilot that prices with the
 configured price oracle. Setting `experimental.rfq.portfoliopilotaddress`
 replaces it with an external pilot served over gRPC.
 
+The price oracle settings are deprecated. The built-in pilot still needs an
+oracle, but in a future release tapd will price RFQ trades only through a
+portfolio pilot. Operators should consider running one.
+
 For the RFQ protocol itself, see [rfq.md](rfq.md) and
 [rfq_architecture.md](rfq_architecture.md).
 
@@ -96,6 +100,7 @@ Options under `experimental.rfq.`:
   built-in pilot.
 - `portfoliopilotmacaroonpath`: macaroon sent to the pilot.
 - `priceoracleaddress`: `rfqrpc://host:port`, used by the built-in pilot.
+  Deprecated, along with the other `priceoracle*` and `mockoracle*` options.
 - `tls.certpath`, `tls.nosystemcas`: trusted certificates for the pilot and
   oracle connections. `tls.insecure`, `tls.disable`: tests only.
 - `acceptpricedeviationppm`: the built-in pilot's tolerance, default 50,000.

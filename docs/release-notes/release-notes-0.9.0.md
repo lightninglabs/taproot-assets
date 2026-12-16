@@ -611,6 +611,16 @@
 
 ## Deprecations
 
+* The price oracle settings `experimental.rfq.priceoracleaddress`,
+  `priceoraclemacaroonpath`, `priceoracledisablenodeid`,
+  `priceoraclesendpeerid`, `mockoracleassetsperbtc` and
+  `mockoraclesatsperasset` are deprecated, and tapd logs a warning at
+  startup when a price oracle other than the mock is configured. They
+  still work, and the built-in portfolio pilot still needs an oracle, but
+  in a future release tapd will price RFQ trades only through a portfolio
+  pilot. Operators should consider running one; see the [portfolio pilot
+  guide](../portfolio_pilot.md).
+
 # Technical and Architectural Updates
 
 ## BIP/bLIP Spec Updates
