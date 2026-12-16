@@ -1523,6 +1523,19 @@ func TestAddrMatchesAsset(t *testing.T) {
 			},
 		},
 		result: true,
+	}, {
+		name: "no script key",
+		addr: &address.AddrWithKeyInfo{
+			Tap: mustMakeAddr(
+				t, randGen1, &randGroup1.GroupPubKey,
+				randGroup1.Witness, *randKey2,
+			),
+		},
+		a: &asset.Asset{
+			Genesis:  randGen1,
+			GroupKey: randGroup1,
+		},
+		result: false,
 	}}
 
 	for _, tc := range testCases {

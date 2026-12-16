@@ -2400,6 +2400,11 @@ func isWalletTaprootOutput(out *lnrpc.OutputDetail) bool {
 // AddrMatchesAsset returns true if the given asset state (ID, group key,
 // script key) matches the state represented in the address.
 func AddrMatchesAsset(addr *address.AddrWithKeyInfo, a *asset.Asset) bool {
+	// An asset without a script key can't match the address' script key.
+	if a.ScriptKey.PubKey == nil {
+		return false
+	}
+
 	groupKeyBothNil := (addr.GroupKey == nil) && (a.GroupKey == nil)
 	groupKeyNoneNil := (addr.GroupKey != nil) && (a.GroupKey != nil)
 
