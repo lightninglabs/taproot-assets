@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/lightninglabs/taproot-assets/authmailbox"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
@@ -324,4 +325,37 @@ func TestRegisterWithGrpcServerGatesAllServices(t *testing.T) {
 
 	require.Contains(t, services, "taprpc.TaprootAssets")
 	require.Contains(t, services, "universerpc.Universe")
+}
+
+// TestMailboxGatedUntilStarted asserts that the mailbox service, registered
+// through a gate on the mailbox server's readiness, refuses calls with
+// Unavailable until the server is started, instead of reaching a handler
+// without its config.
+func TestMailboxGatedUntilStarted(t *testing.T) {
+	t.Parallel()
+
+	mbox := authmailbox.NewServer()
+	t.Cleanup(func() {
+		require.NoError(t, mbox.Stop())
+	})
+
+	capture := &captureRegistrar{}
+	require.NoError(t, mbox.RegisterWithGrpcServer(
+		NewGatedRegistrar(capture, mbox.CheckReady),
+	))
+
+	var info *grpc.MethodDesc
+	for i := range capture.desc.Methods {
+		if capture.desc.Methods[i].MethodName == "MailboxInfo" {
+			info = &capture.desc.Methods[i]
+		}
+	}
+	require.NotNil(t, info)
+
+	dec := func(interface{}) error { return nil }
+	_, err := info.Handler(capture.impl, context.Background(), dec, nil)
+	requireUnavailable(t, err)
+
+	require.NoError(t, mbox.Start(&authmailbox.ServerConfig{}))
+	require.NoError(t, mbox.CheckReady())
 }

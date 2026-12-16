@@ -25,6 +25,8 @@ import (
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"golang.org/x/exp/maps"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -112,6 +114,9 @@ type Server struct {
 
 	cfg *ServerConfig
 
+	// ready is set once Start has configured the server.
+	ready atomic.Bool
+
 	nextStreamID atomic.Uint64
 
 	// connectedStreams is a map of all connected mailbox client streams.
@@ -162,9 +167,27 @@ func (s *Server) Start(cfg *ServerConfig) error {
 				s.cleanupLoop()
 			}()
 		}
+
+		s.ready.Store(true)
 	})
 
 	return startErr
+}
+
+// CheckReady returns an Unavailable error until Start has configured the
+// server. In litd's integrated mode the mailbox service is registered on lnd's
+// gRPC server, and reachable without a macaroon when public access is enabled,
+// before Start runs; gating the service on this check refuses calls that
+// would otherwise reach a handler without its config.
+func (s *Server) CheckReady() error {
+	if s.ready.Load() {
+		return nil
+	}
+
+	return status.Error(
+		codes.Unavailable,
+		"the mailbox server is not ready to accept requests",
+	)
 }
 
 // RegisterWithGrpcServer registers the rpcServer with the passed root gRPC

@@ -473,7 +473,9 @@ func (s *Server) RunUntilShutdown(mainErrChan <-chan error) error {
 		return mkErr("error registering gRPC server: %v", err)
 	}
 
-	err = s.mboxServer.RegisterWithGrpcServer(grpcServer)
+	err = s.mboxServer.RegisterWithGrpcServer(rpcserver.NewGatedRegistrar(
+		grpcServer, s.mboxServer.CheckReady,
+	))
 	if err != nil {
 		return mkErr("error registering auth mailbox server: %v", err)
 	}
@@ -850,7 +852,13 @@ func startRestProxy(cfg *tapconfig.Config, rpcServer *rpcserver.RPCServer,
 // NOTE: this is part of the SubServer interface.
 func (s *Server) RegisterGrpcService(registrar grpc.ServiceRegistrar) {
 	_ = s.rpcServer.RegisterWithGrpcServer(registrar)
-	_ = s.mboxServer.RegisterWithGrpcServer(registrar)
+
+	// The mailbox server's handlers need the config Start sets, which in
+	// litd's integrated mode runs after this registration, so we gate its
+	// service until then.
+	_ = s.mboxServer.RegisterWithGrpcServer(rpcserver.NewGatedRegistrar(
+		registrar, s.mboxServer.CheckReady,
+	))
 }
 
 // RegisterRestService registers the sub-server's REST handlers with the given
