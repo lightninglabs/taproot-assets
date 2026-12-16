@@ -207,7 +207,8 @@ func TestFetchProofFromUniverseForDebugging(t *testing.T) {
 	// required for our relevant subsystems.
 	bitcoindConn, err := chain.NewBitcoindConn(bitcoindCfg)
 	require.NoError(t, err)
-	client := bitcoindConn.NewBitcoindClient()
+	client, err := bitcoindConn.NewBitcoindClient()
+	require.NoError(t, err)
 
 	for blockHeight, proofHex := range stitchMap {
 		proofBytes, err := hex.DecodeString(proofHex)
