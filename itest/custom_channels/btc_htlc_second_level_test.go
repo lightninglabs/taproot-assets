@@ -61,6 +61,10 @@ func testCustomChannelsBtcHtlcSecondLevelBatch(ctx context.Context,
 
 	chanPoint := openAssetChannel(ctx, t, net, carol, dave, assetID)
 
+	// The hop hints of Dave's asset invoices carry Carol's policy for the
+	// channel, which Dave only knows once her channel update arrives.
+	assertPeerPolicyKnown(t.t, dave, carol, chanPoint)
+
 	// Carol pays two asset hold invoices of Dave. Both HTLCs stay in
 	// flight.
 	const assetInvoiceAmt = 10_000
@@ -132,16 +136,64 @@ func testCustomChannelsBtcHtlcSecondLevelBatch(ctx context.Context,
 	// Dave's tapd registered the sweep with valid proofs.
 	locateAssetTransfers(t.t, dave, sweepTx.TxHash())
 
-	// Both settled invoices end settled, and Carol learns both preimages
-	// from the sweep, so her payments succeed.
-	assertInvoiceState(
-		t.t, dave, settledAsset.payAddr, lnrpc.Invoice_SETTLED,
-	)
-	assertInvoiceState(
-		t.t, dave, btcInvoice.PaymentAddr, lnrpc.Invoice_SETTLED,
-	)
+	// Carol learns both preimages from the sweep, so her payments succeed.
 	assertPaymentSucceeded(t, carol, settledAsset.preimage.Hash())
 	assertPaymentSucceeded(t, carol, btcPayHash)
+
+	// lnd only settles the invoices once their HTLCs are fully resolved,
+	// which takes the sweep of the second level outputs after the CSV
+	// delay.
+	mineBlocks(t, net, expiryInfo.csvDelay, 0)
+	assertSweepExists(
+		t.t, dave, walletrpc.
+			WitnessType_TAPROOT_HTLC_ACCEPTED_SUCCESS_SECOND_LEVEL,
+	)
+	mineUntilInvoicesSettled(
+		t, net, dave, settledAsset.payAddr, btcInvoice.PaymentAddr,
+	)
+}
+
+// mineUntilInvoicesSettled mines blocks, one at a time, until all the
+// invoices of the node with the given payment addresses are settled.
+func mineUntilInvoicesSettled(t *ccHarnessTest,
+	net *itest.IntegratedNetworkHarness, node *itest.IntegratedNode,
+	payAddrs ...[]byte) {
+
+	settled := func() error {
+		for _, payAddr := range payAddrs {
+			invoice, err := node.InvoicesClient.LookupInvoiceV2(
+				context.Background(),
+				&invoicesrpc.LookupInvoiceMsg{
+					InvoiceRef: &invoicesrpc.
+						LookupInvoiceMsg_PaymentAddr{
+						PaymentAddr: payAddr,
+					},
+				},
+			)
+			if err != nil {
+				return err
+			}
+
+			if invoice.State != lnrpc.Invoice_SETTLED {
+				return fmt.Errorf("invoice with payment "+
+					"address %x in state %v", payAddr,
+					invoice.State)
+			}
+		}
+
+		return nil
+	}
+
+	const maxBlocks = 10
+	for i := 0; i < maxBlocks; i++ {
+		if wait.NoError(settled, ccShortTimeout) == nil {
+			return
+		}
+
+		mineBlocks(t, net, 1, 0)
+	}
+
+	require.NoError(t.t, wait.NoError(settled, ccShortTimeout))
 }
 
 // assertNumPendingSweeps waits until the node's sweeper holds at least the
