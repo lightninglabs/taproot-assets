@@ -3,6 +3,7 @@ package tapchannelmsg
 import (
 	"bytes"
 	"encoding/hex"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -607,6 +608,36 @@ func TestContractResolutionLegacy(t *testing.T) {
 	require.NoError(t, decoded.Decode(&b))
 	require.True(t, decoded.STXOLeaves().IsNone())
 	require.True(t, decoded.SpenderLeaves().IsNone())
+}
+
+// TestVpktListTrailingData tests that a VpktList record decodes from a reader
+// that holds more data after the record, and that decoding stops at the end of
+// the record.
+func TestVpktListTrailingData(t *testing.T) {
+	t.Parallel()
+
+	list := NewVpktList([]*tappsbt.VPacket{
+		tappsbt.RandPacket(t, true, false),
+		tappsbt.RandPacket(t, true, false),
+	})
+
+	var b bytes.Buffer
+	listRecord := list.Record()
+	require.NoError(t, listRecord.Encode(&b))
+	recordLen := uint64(b.Len())
+
+	trailer := []byte{0x01, 0x02, 0x03}
+	b.Write(trailer)
+
+	r := bytes.NewReader(b.Bytes())
+	var decoded VpktList
+	decodedRecord := decoded.Record()
+	require.NoError(t, decodedRecord.Decode(r, recordLen))
+	require.Equal(t, list, decoded)
+
+	rest, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.Equal(t, trailer, rest)
 }
 
 // TestProofChunk tests encoding and decoding of the ProofChunk TLV blob.
