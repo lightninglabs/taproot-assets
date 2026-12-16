@@ -1375,6 +1375,13 @@ func (m *Manager) RfqToHopHint(ctx context.Context,
 			"policy for channel with ID %d: %w", channelID, err)
 	}
 
+	// The peer's policy is only known once its channel update has reached
+	// us, which can trail the opening of the channel.
+	if inboundPolicy == nil {
+		return nil, fmt.Errorf("inbound channel policy for channel "+
+			"with ID %d not known yet", channelID)
+	}
+
 	peerPub, err := btcec.ParsePubKey(peerPubKey[:])
 	if err != nil {
 		return nil, fmt.Errorf("error parsing peer "+
