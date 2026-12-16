@@ -296,24 +296,23 @@ func (r *RPCServer) Stop() error {
 func (r *RPCServer) RegisterWithGrpcServer(
 	registrar grpc.ServiceRegistrar) error {
 
-	// Register the main RPC server.
-	taprpc.RegisterTaprootAssetsServer(registrar, r)
-	wrpc.RegisterAssetWalletServer(registrar, r)
-	mintrpc.RegisterMintServer(registrar, r)
-	rfqrpc.RegisterRfqServer(registrar, r)
-	tchrpc.RegisterTaprootAssetChannelsServer(registrar, r)
-
-	// The Universe service is reachable without a macaroon when public
-	// access is enabled, and in litd's integrated mode it is registered
-	// directly onto lnd's gRPC server. That means a Universe call can land
+	// In litd's integrated mode, our services are registered directly onto
+	// lnd's gRPC server, and the Universe service is also reachable without
+	// a macaroon when public access is enabled. That means a call can land
 	// on a handler before Start has wired up the server's dependencies,
-	// dereferencing a nil config or rate limiter and panicking the whole
-	// process. We register it through a gate that rejects calls with
-	// Unavailable until the server is ready, rather than gating each
-	// handler individually.
-	unirpc.RegisterUniverseServer(newReadyGatedRegistrar(registrar, r), r)
+	// dereferencing a nil config or rate limiter. We register every service
+	// through a gate that rejects calls with Unavailable until the server
+	// is ready, rather than gating each handler individually.
+	gated := newReadyGatedRegistrar(registrar, r)
 
-	tapdevrpc.RegisterGrpcServer(registrar, r)
+	// Register the main RPC server.
+	taprpc.RegisterTaprootAssetsServer(gated, r)
+	wrpc.RegisterAssetWalletServer(gated, r)
+	mintrpc.RegisterMintServer(gated, r)
+	rfqrpc.RegisterRfqServer(gated, r)
+	tchrpc.RegisterTaprootAssetChannelsServer(gated, r)
+	unirpc.RegisterUniverseServer(gated, r)
+	tapdevrpc.RegisterGrpcServer(gated, r)
 
 	return nil
 }
@@ -336,9 +335,9 @@ func (r *RPCServer) checkReady() error {
 }
 
 // readyGatedRegistrar wraps a grpc.ServiceRegistrar so that every unary method
-// of a registered service is guarded by a readiness check. Calls that arrive
-// before the gate opens are rejected with the gate's error instead of reaching
-// a half-initialized handler.
+// and stream of a registered service is guarded by a readiness check. Calls
+// that arrive before the gate opens are rejected with the gate's error instead
+// of reaching a half-initialized handler.
 type readyGatedRegistrar struct {
 	grpc.ServiceRegistrar
 
@@ -346,8 +345,8 @@ type readyGatedRegistrar struct {
 }
 
 // newReadyGatedRegistrar wraps the passed registrar so that all services
-// registered through it have their unary handlers gated on the RPC server's
-// readiness.
+// registered through it have their unary and stream handlers gated on the RPC
+// server's readiness.
 func newReadyGatedRegistrar(registrar grpc.ServiceRegistrar,
 	r *RPCServer) *readyGatedRegistrar {
 
@@ -357,8 +356,8 @@ func newReadyGatedRegistrar(registrar grpc.ServiceRegistrar,
 	}
 }
 
-// RegisterService wraps each of the service's unary method handlers with the
-// readiness gate before delegating to the underlying registrar.
+// RegisterService wraps each of the service's unary method and stream handlers
+// with the readiness gate before delegating to the underlying registrar.
 //
 // NOTE: This is part of the grpc.ServiceRegistrar interface.
 func (g *readyGatedRegistrar) RegisterService(desc *grpc.ServiceDesc,
@@ -387,6 +386,24 @@ func (g *readyGatedRegistrar) RegisterService(desc *grpc.ServiceDesc,
 
 				return handler(srv, ctx, dec, interceptor)
 			},
+		}
+	}
+
+	gated.Streams = make([]grpc.StreamDesc, len(desc.Streams))
+	for i, stream := range desc.Streams {
+		// Capture the original handler for this stream so the closure
+		// below dispatches to the right one.
+		handler := stream.Handler
+
+		gated.Streams[i] = stream
+		gated.Streams[i].Handler = func(srv interface{},
+			serverStream grpc.ServerStream) error {
+
+			if err := g.gate(); err != nil {
+				return err
+			}
+
+			return handler(srv, serverStream)
 		}
 	}
 
