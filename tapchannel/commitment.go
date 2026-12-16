@@ -33,6 +33,12 @@ import (
 	"golang.org/x/exp/maps"
 )
 
+// htlcSigHashDefault states whether the second-level HTLC transactions of an
+// asset channel use SigHashDefault. tapd's aux signer never asks lnd for that
+// mode, so they keep the standard sighash flags of the channel type, and the
+// dust limit of an HTLC is computed for those.
+const htlcSigHashDefault = false
+
 // DecodedDescriptor is a wrapper around a PaymentDescriptor that also includes
 // the decoded asset balances of the HTLC to avoid multiple decoding round
 // trips.
@@ -431,6 +437,7 @@ func SanityCheckAmounts(ourBalance, theirBalance btcutil.Amount,
 		if !lnwallet.HtlcIsDust(
 			chanType, false, whoseCommit, feePerKw,
 			entry.Amount.ToSatoshis(), dustLimit,
+			htlcSigHashDefault,
 		) {
 
 			numHTLCs++
@@ -440,6 +447,7 @@ func SanityCheckAmounts(ourBalance, theirBalance btcutil.Amount,
 		if !lnwallet.HtlcIsDust(
 			chanType, true, whoseCommit, feePerKw,
 			entry.Amount.ToSatoshis(), dustLimit,
+			htlcSigHashDefault,
 		) {
 
 			numHTLCs++
@@ -452,6 +460,7 @@ func SanityCheckAmounts(ourBalance, theirBalance btcutil.Amount,
 		isDust := lnwallet.HtlcIsDust(
 			chanType, false, whoseCommit, feePerKw,
 			entry.Amount.ToSatoshis(), dustLimit,
+			htlcSigHashDefault,
 		)
 		if rfqmsg.Sum(entry.AssetBalances) > 0 && isDust {
 			return false, false, fmt.Errorf("outgoing HTLC asset "+
@@ -467,6 +476,7 @@ func SanityCheckAmounts(ourBalance, theirBalance btcutil.Amount,
 		isDust := lnwallet.HtlcIsDust(
 			chanType, true, whoseCommit, feePerKw,
 			entry.Amount.ToSatoshis(), dustLimit,
+			htlcSigHashDefault,
 		)
 		if rfqmsg.Sum(entry.AssetBalances) > 0 && isDust {
 			return false, false, fmt.Errorf("incoming HTLC asset "+
@@ -858,7 +868,7 @@ func CreateAllocations(chanState lnwallet.AuxChanState, ourBalance,
 		isDust := lnwallet.HtlcIsDust(
 			chanState.ChanType, isIncoming, whoseCommit,
 			filteredView.FeePerKw, htlc.Amount.ToSatoshis(),
-			dustLimit,
+			dustLimit, htlcSigHashDefault,
 		)
 		if isDust {
 			// We need to error out, as a dust HTLC carrying assets
@@ -955,7 +965,7 @@ func CreateAllocations(chanState lnwallet.AuxChanState, ourBalance,
 		isDust := lnwallet.HtlcIsDust(
 			chanState.ChanType, isIncoming, whoseCommit,
 			filteredView.FeePerKw, htlc.Amount.ToSatoshis(),
-			dustLimit,
+			dustLimit, htlcSigHashDefault,
 		)
 		if isDust {
 			return nil
