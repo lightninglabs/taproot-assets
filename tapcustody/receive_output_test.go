@@ -441,3 +441,116 @@ func TestReceiveProofsVerifiesAllBeforeImport(t *testing.T) {
 		require.False(t, has)
 	}
 }
+
+// TestCheckProofOutputs makes sure the proofs of a V2 receive must match its
+// outputs one to one, by asset, script key and amount.
+func TestCheckProofOutputs(t *testing.T) {
+	t.Parallel()
+
+	version := commitment.TapCommitmentV2
+	addr := &address.Tap{
+		Version:     address.V2,
+		GroupKey:    test.RandPubKey(t),
+		ScriptKey:   *test.RandPubKey(t),
+		InternalKey: *test.RandPubKey(t),
+	}
+	keyAddr := &address.AddrWithKeyInfo{Tap: addr}
+
+	newAsset := func() *asset.Asset {
+		a := asset.RandAsset(t, asset.Normal)
+		a.GroupKey = &asset.GroupKey{GroupPubKey: *addr.GroupKey}
+		a.PrevWitnesses = []asset.Witness{{PrevID: &asset.PrevID{}}}
+
+		scriptKey, err := asset.DeriveUniqueScriptKey(
+			addr.ScriptKey, a.ID(),
+			asset.ScriptKeyDerivationUniquePedersen,
+		)
+		require.NoError(t, err)
+		a.ScriptKey = scriptKey
+
+		return a
+	}
+	assetA, assetB := newAsset(), newAsset()
+
+	tapCommitment, err := commitment.FromAssets(&version, assetA, assetB)
+	require.NoError(t, err)
+
+	anchorTx := wire.NewMsgTx(2)
+	anchorTx.AddTxIn(wire.NewTxIn(&wire.OutPoint{}, nil, nil))
+	anchorTx.AddTxOut(&wire.TxOut{Value: 1_000})
+
+	proofOf := func(a *asset.Asset) *proof.AnnotatedProof {
+		_, assetProof, err := tapCommitment.Proof(
+			a.TapCommitmentKey(), a.AssetCommitmentKey(),
+		)
+		require.NoError(t, err)
+
+		f, err := proof.NewFile(proof.V0, proof.Proof{
+			BlockHeader: wire.BlockHeader{Version: 1},
+			AnchorTx:    *anchorTx,
+			Asset:       *a,
+			InclusionProof: proof.TaprootProof{
+				InternalKey: &addr.InternalKey,
+				CommitmentProof: &proof.CommitmentProof{
+					Proof: *assetProof,
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		var buf bytes.Buffer
+		require.NoError(t, f.Encode(&buf))
+
+		return &proof.AnnotatedProof{Blob: buf.Bytes()}
+	}
+	outputOf := func(a *asset.Asset) address.AssetOutput {
+		return address.AssetOutput{
+			Amount:    a.Amount,
+			ScriptKey: a.ScriptKey,
+		}
+	}
+	outputs := map[asset.ID]address.AssetOutput{
+		assetA.ID(): outputOf(assetA),
+		assetB.ID(): outputOf(assetB),
+	}
+	proofs := []*proof.AnnotatedProof{proofOf(assetA), proofOf(assetB)}
+
+	// A proof of each output passes.
+	require.NoError(t, checkProofOutputs(keyAddr, outputs, proofs))
+
+	// The proof of one output, returned at the locator of the other,
+	// leaves the other unchecked and is refused.
+	err = checkProofOutputs(
+		keyAddr, outputs,
+		[]*proof.AnnotatedProof{proofOf(assetA), proofOf(assetA)},
+	)
+	require.ErrorContains(t, err, "more than one proof")
+
+	// So is a receive missing the proof of an output.
+	err = checkProofOutputs(
+		keyAddr, outputs, []*proof.AnnotatedProof{proofOf(assetA)},
+	)
+	require.ErrorContains(t, err, "1 proofs for 2 outputs")
+
+	// And a proof whose asset has a script key other than its output's.
+	otherKey := map[asset.ID]address.AssetOutput{
+		assetA.ID(): {
+			Amount:    assetA.Amount,
+			ScriptKey: asset.NewScriptKey(test.RandPubKey(t)),
+		},
+		assetB.ID(): outputOf(assetB),
+	}
+	err = checkProofOutputs(keyAddr, otherKey, proofs)
+	require.ErrorContains(t, err, "script key of its output")
+
+	// And one whose amount differs from its output's.
+	otherAmount := map[asset.ID]address.AssetOutput{
+		assetA.ID(): {
+			Amount:    assetA.Amount + 1,
+			ScriptKey: assetA.ScriptKey,
+		},
+		assetB.ID(): outputOf(assetB),
+	}
+	err = checkProofOutputs(keyAddr, otherAmount, proofs)
+	require.ErrorContains(t, err, "doesn't match output amount")
+}

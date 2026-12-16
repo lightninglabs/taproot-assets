@@ -1096,13 +1096,20 @@ func (c *Custodian) importProof(addrProof *proof.AnnotatedProof) error {
 	return nil
 }
 
-// checkProofOutputs returns an error if the asset of a proof doesn't match the
-// address, or isn't one of the given outputs, or if its amount differs from
-// that of its output.
+// checkProofOutputs returns an error unless the proofs match the given outputs
+// one to one: the asset of each proof must match the address and be one of the
+// outputs, with that output's script key and amount, and no two proofs may be
+// of the same output.
 func checkProofOutputs(addr *address.AddrWithKeyInfo,
 	outputs map[asset.ID]address.AssetOutput,
 	proofs []*proof.AnnotatedProof) error {
 
+	if len(proofs) != len(outputs) {
+		return fmt.Errorf("received %d proofs for %d outputs",
+			len(proofs), len(outputs))
+	}
+
+	seen := make(map[asset.ID]struct{}, len(proofs))
 	for _, addrProof := range proofs {
 		tip, err := addrProof.Blob.AsSingleProof()
 		if err != nil {
@@ -1119,6 +1126,23 @@ func checkProofOutputs(addr *address.AddrWithKeyInfo,
 		if !ok {
 			return fmt.Errorf("received asset %s has no output",
 				assetID)
+		}
+
+		// A courier could return the proof of one output at the
+		// locator of another, which would leave that other output
+		// unchecked.
+		if _, ok := seen[assetID]; ok {
+			return fmt.Errorf("received more than one proof of "+
+				"asset %s", assetID)
+		}
+		seen[assetID] = struct{}{}
+
+		scriptKey := tip.Asset.ScriptKey.PubKey
+		if scriptKey == nil || output.ScriptKey.PubKey == nil ||
+			!scriptKey.IsEqual(output.ScriptKey.PubKey) {
+
+			return fmt.Errorf("received asset %s doesn't have "+
+				"the script key of its output", assetID)
 		}
 
 		if tip.Asset.Amount != output.Amount {
