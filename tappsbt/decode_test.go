@@ -135,6 +135,37 @@ func TestGlobalUnknownFields(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestVersionFieldLength tests that a packet whose version field isn't a
+// single byte is rejected with an error.
+func TestVersionFieldLength(t *testing.T) {
+	t.Parallel()
+
+	packet, err := RandPacket(t, false, false).EncodeAsPsbt()
+	require.NoError(t, err)
+
+	packetBytes, err := fn.Serialize(packet)
+	require.NoError(t, err)
+
+	for _, value := range [][]byte{nil, {0, 0}} {
+		invalidPacket, err := psbt.NewFromRawBytes(
+			bytes.NewReader(packetBytes), false,
+		)
+		require.NoError(t, err)
+
+		versionField, err := findCustomFieldsByKeyPrefix(
+			invalidPacket.Unknowns, PsbtKeyTypeGlobalTapPsbtVersion,
+		)
+		require.NoError(t, err)
+		versionField.Value = value
+
+		invalidBytes, err := fn.Serialize(invalidPacket)
+		require.NoError(t, err)
+
+		_, err = Decode(invalidBytes)
+		require.ErrorIs(t, err, ErrInvalidVPacketVersion)
+	}
+}
+
 // TestEncodingDecoding tests the decoding of a virtual packet from raw bytes.
 func TestEncodingDecoding(t *testing.T) {
 	t.Parallel()
