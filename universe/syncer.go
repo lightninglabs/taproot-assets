@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -467,6 +468,10 @@ func (s *SimpleSyncer) syncRoot(ctx context.Context, remoteRoot Root,
 		fetchedLeaves = make(chan *Item, len(keysToFetch))
 		newLeafProofs = make([]*Leaf, 0, len(keysToFetch))
 		batchSyncEG   errgroup.Group
+
+		// newLeafProofsMtx guards newLeafProofs while the leaves are
+		// fetched in parallel.
+		newLeafProofsMtx sync.Mutex
 	)
 
 	// If this is a transfer tree, then we'll use these channels to sort
@@ -537,9 +542,11 @@ func (s *SimpleSyncer) syncRoot(ctx context.Context, remoteRoot Root,
 
 					// Track this manually inserted proof in
 					// the result.
+					newLeafProofsMtx.Lock()
 					newLeafProofs = append(
 						newLeafProofs, leafProof.Leaf,
 					)
+					newLeafProofsMtx.Unlock()
 
 					// No need to batch this further, we've
 					// already inserted it.
