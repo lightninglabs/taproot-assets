@@ -61,7 +61,7 @@ func TestIssue121CarrierDustEvaluation(t *testing.T) {
 	for _, feePerKw := range feerates {
 		require.False(t, lnwallet.HtlcIsDust(
 			taprootChanType, false, lntypes.Remote, feePerKw,
-			carrierSat, 0,
+			carrierSat, 0, htlcSigHashDefault,
 		), "carrier must not be dust for taproot channels at "+
 			"feePerKw=%v", feePerKw)
 

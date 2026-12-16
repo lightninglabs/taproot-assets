@@ -12,6 +12,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	proxy "github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"github.com/lightninglabs/lndclient"
@@ -1235,6 +1236,19 @@ func (s *Server) VerifySecondLevelSigs(chanState lnwl.AuxChanState,
 	return tapchannel.VerifySecondLevelSigs(
 		s.chainParams, chanState, commitTx, verifyJob,
 	)
+}
+
+// HtlcSigHashType returns the sighash type the second-level HTLC transactions
+// of a channel should use, if it differs from the standard sighash flags of
+// the channel type. Asset channels always use the standard flags, as the
+// second-level HTLC signatures must use them (see the tapchannel package), so
+// this never asks for another type.
+//
+// NOTE: This method is part of the lnwallet.AuxSigner interface.
+func (s *Server) HtlcSigHashType(
+	_ lnwl.HtlcSigHashReq) lfn.Option[txscript.SigHashType] {
+
+	return lfn.None[txscript.SigHashType]()
 }
 
 // DescFromPendingChanID takes a pending channel ID, that may already be

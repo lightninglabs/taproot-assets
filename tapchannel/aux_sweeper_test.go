@@ -907,6 +907,7 @@ func btcOnlySecondLevelTx(t *testing.T,
 		secondLevelChanType, true, test.RandOp(t), 20_000,
 		secondLevelCsvDelay, 0, keyRing.RevocationKey,
 		keyRing.ToLocalKey, lfn.None[txscript.TapLeaf](),
+		htlcSigHashDefault,
 	)
 	require.NoError(t, err)
 
