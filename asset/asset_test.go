@@ -1295,6 +1295,54 @@ func TestNestedEncodeError(t *testing.T) {
 	require.ErrorContains(t, split.Encode(&buf), "public key cannot be nil")
 }
 
+// TestDecodeNoScriptKey tests that decoding an asset without a script key
+// fails, at the top level and as the root asset of a split commitment, since
+// the encoder never leaves the script key out.
+func TestDecodeNoScriptKey(t *testing.T) {
+	t.Parallel()
+
+	var scratch [8]byte
+
+	encodeWithoutScriptKey := func(a *Asset) []byte {
+		notScriptKey := func(r tlv.Record) bool {
+			return r.Type() != LeafScriptKey
+		}
+		records := fn.Filter(a.EncodeRecords(), notScriptKey)
+		stream, err := tlv.NewStream(records...)
+		require.NoError(t, err)
+
+		var buf bytes.Buffer
+		require.NoError(t, stream.Encode(&buf))
+
+		return buf.Bytes()
+	}
+
+	rootBytes := encodeWithoutScriptKey(testRootAsset.Copy())
+
+	var decoded Asset
+	err := decoded.Decode(bytes.NewReader(rootBytes))
+	require.ErrorIs(t, err, ErrNoScriptKey)
+
+	var proofBuf bytes.Buffer
+	require.NoError(t, mssmt.RandProof(t).Compress().Encode(&proofBuf))
+	proofBytes := proofBuf.Bytes()
+
+	var commitmentBuf bytes.Buffer
+	require.NoError(t, InlineVarBytesEncoder(
+		&commitmentBuf, &proofBytes, &scratch,
+	))
+	require.NoError(t, InlineVarBytesEncoder(
+		&commitmentBuf, &rootBytes, &scratch,
+	))
+
+	var splitCommitment *SplitCommitment
+	err = SplitCommitmentDecoder(
+		&commitmentBuf, &splitCommitment, &scratch,
+		uint64(commitmentBuf.Len()),
+	)
+	require.ErrorIs(t, err, ErrNoScriptKey)
+}
+
 // TestSpecifierEqual tests the Specifier.Equal method for all possible cases.
 func TestSpecifierEqual(t *testing.T) {
 	id1 := ID{1, 2, 3}

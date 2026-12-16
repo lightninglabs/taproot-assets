@@ -665,3 +665,26 @@ func TestTapscriptProofUnknownOddType(t *testing.T) {
 		},
 	)
 }
+
+// TestTaprootProofNoInternalKey tests that decoding a taproot proof without an
+// internal key fails, since the encoder never leaves the internal key out.
+func TestTaprootProofNoInternalKey(t *testing.T) {
+	t.Parallel()
+
+	p := TaprootProof{
+		OutputIndex: 1,
+		InternalKey: test.RandPubKey(t),
+	}
+	records := fn.Filter(p.EncodeRecords(), func(r tlv.Record) bool {
+		return r.Type() != TaprootProofInternalKeyType
+	})
+	stream, err := tlv.NewStream(records...)
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	require.NoError(t, stream.Encode(&buf))
+
+	var decoded TaprootProof
+	err = decoded.Decode(&buf)
+	require.ErrorIs(t, err, ErrNoInternalKey)
+}

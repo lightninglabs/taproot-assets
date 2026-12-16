@@ -40,6 +40,9 @@ var (
 	// ErrRecordLength is returned when a record's value does not occupy
 	// exactly the record's declared length.
 	ErrRecordLength = errors.New("record: length mismatch")
+
+	// ErrNoScriptKey is returned when an encoded asset has no script key.
+	ErrNoScriptKey = errors.New("asset: no script key")
 )
 
 // encodeOnce caches the serialization of a TLV record value so that the
