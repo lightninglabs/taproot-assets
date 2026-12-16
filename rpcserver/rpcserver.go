@@ -11225,19 +11225,16 @@ func (r *RPCServer) AddInvoice(ctx context.Context,
 		time.Duration(expirySeconds) * time.Second,
 	).Truncate(time.Second)
 
-	var peerID fn.Option[route.Vertex]
-	if r.cfg.PriceOracleSendPeerID {
-		peerID = fn.MaybeSome(peerPubKey)
-	}
-
 	// We now want to calculate the upper bound of the RFQ order, which
 	// either is the asset amount specified by the user, or the converted
 	// satoshi amount of the invoice, expressed in asset units, using the
-	// local price oracle's conversion rate.
+	// portfolio pilot's conversion rate. The pilot learns the peer as it
+	// does for all its calls, and the built-in pilot only forwards it to
+	// the price oracle if configured to.
 	maxUnits, err := calculateAssetMaxAmount(
-		ctx, r.cfg.PriceOracle, specifier, req.AssetAmount, iReq,
-		r.cfg.RfqManager.GetPriceDeviationPpm(), peerID,
-		req.PriceOracleMetadata,
+		ctx, r.cfg.RfqManager, specifier, req.AssetAmount, iReq,
+		r.cfg.RfqManager.GetPriceDeviationPpm(),
+		fn.MaybeSome(peerPubKey), req.PriceOracleMetadata,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("error calculating asset max "+
@@ -12149,8 +12146,9 @@ func (l *assetGroupLookup) groupKey(id asset.ID) []byte {
 // calculateAssetMaxAmount calculates the max units to be placed in the invoice
 // RFQ quote order. When adding invoices based on asset units, that value is
 // directly returned. If using the value/value_msat fields of the invoice then
-// a price oracle query will take place to calculate the max units of the quote.
-func calculateAssetMaxAmount(ctx context.Context, priceOracle rfq.PriceOracle,
+// a portfolio pilot query will take place to calculate the max units of the
+// quote.
+func calculateAssetMaxAmount(ctx context.Context, rfqManager *rfq.Manager,
 	specifier asset.Specifier, requestAssetAmount uint64,
 	inv *lnrpc.Invoice, deviationPPM uint64,
 	counterparty fn.Option[route.Vertex], metadata string) (uint64, error) {
@@ -12178,12 +12176,12 @@ func calculateAssetMaxAmount(ctx context.Context, priceOracle rfq.PriceOracle,
 	}
 
 	// If the invoice defines the desired amount in satoshis, we need to
-	// query our oracle first to get an estimation on the asset rate. This
-	// will help us establish a quote with the correct amount of asset
-	// units.
-	maxUnits, err := rfq.EstimateAssetUnits(
-		ctx, priceOracle, specifier, amtMsat, counterparty, metadata,
-		rfq.IntentPayInvoice,
+	// query the portfolio pilot first to get an estimation on the asset
+	// rate. This will help us establish a quote with the correct amount of
+	// asset units.
+	maxUnits, err := rfqManager.EstimateAssetUnits(
+		ctx, specifier, amtMsat, counterparty, metadata,
+		rfq.IntentRecvPaymentHint,
 	)
 	if err != nil {
 		return 0, err
@@ -12191,7 +12189,7 @@ func calculateAssetMaxAmount(ctx context.Context, priceOracle rfq.PriceOracle,
 
 	maxMathUnits := rfqmath.NewBigIntFromUint64(maxUnits)
 
-	// Since we used a different oracle price query above calculate the max
+	// Since we used a different price query above calculate the max
 	// amount of units, we want to add some breathing room to account for
 	// price fluctuations caused by the small-time delay, plus the fact that
 	// the agreed upon quote may be different. If we don't add this safety
@@ -12199,7 +12197,7 @@ func calculateAssetMaxAmount(ctx context.Context, priceOracle rfq.PriceOracle,
 	// than what we ask for.
 	// Apply the tolerance margin twice. Once due to the ask/bid price
 	// deviation that may occur during rfq negotiation, and once for the
-	// price movement that may occur between querying the oracle and
+	// price movement that may occur between querying the pilot and
 	// acquiring the quote. We don't really care about this margin being too
 	// big, this only affects the max units our peer agrees to route.
 	tolerance := rfqmath.NewBigIntFromUint64(deviationPPM)
@@ -12706,33 +12704,43 @@ func (r *RPCServer) getInboundPolicy(ctx context.Context, chanID uint64,
 }
 
 // assetInvoiceAmt calculates the amount of asset units to pay for an invoice
-// which is expressed in sats.
+// which is expressed in sats, at the rate of the portfolio pilot.
 func (r *RPCServer) assetInvoiceAmt(ctx context.Context,
 	targetAsset asset.Specifier, metadata string,
 	invoiceAmt lnwire.MilliSatoshi) (uint64, error) {
 
-	oracle := r.cfg.PriceOracle
-
-	oracleResp, err := oracle.QuerySellPrice(
-		ctx, targetAsset, fn.None[uint64](), fn.Some(invoiceAmt),
-		fn.Some(invoiceAmt), fn.None[rfqmsg.AssetRate](),
-		fn.None[route.Vertex](), metadata, rfq.IntentPayInvoice,
+	// The built-in pilot maps a sell query onto the oracle's sell price,
+	// with the invoice amount as both the maximum and the swap amount, and
+	// no asset amount, rate hint or peer.
+	assetRate, err := r.cfg.RfqManager.QueryAssetRates(
+		ctx, rfq.AssetRateQuery{
+			AssetSpecifier:    targetAsset,
+			Direction:         rfq.AssetTransferSell,
+			Intent:            rfq.IntentPayInvoice,
+			PaymentAmount:     fn.Some(invoiceAmt),
+			PaymentSwapAmount: fn.Some(invoiceAmt),
+			OracleMetadata:    fn.Some(metadata),
+		},
 	)
 	if err != nil {
 		return 0, fmt.Errorf("error querying ask price: %w", err)
 	}
-	if oracleResp.Err != nil {
-		return 0, fmt.Errorf("error querying ask price: %w",
-			oracleResp.Err)
+
+	// A zero rate would price any invoice at zero asset units.
+	if assetRate.Rate.Coefficient.IsZero() {
+		return 0, fmt.Errorf("portfolio pilot returned empty asset " +
+			"rate")
 	}
 
-	assetRate := oracleResp.AssetRate.Rate
+	numAssetUnits, ok := rfqmath.MilliSatoshiToUnits(
+		invoiceAmt, assetRate.Rate,
+	).ScaleTo(0).ToUint64Checked()
+	if !ok {
+		return 0, fmt.Errorf("asset units for %v at the portfolio "+
+			"pilot's rate don't fit in a uint64", invoiceAmt)
+	}
 
-	numAssetUnits := rfqmath.MilliSatoshiToUnits(
-		invoiceAmt, assetRate,
-	).ScaleTo(0)
-
-	return numAssetUnits.ToUint64(), nil
+	return numAssetUnits, nil
 }
 
 // DecodeAssetPayReq decodes an incoming invoice, then uses the RFQ system to
@@ -12743,10 +12751,6 @@ func (r *RPCServer) DecodeAssetPayReq(ctx context.Context,
 	tapdLog.Debugf("Decoding asset pay req, asset_id=%x, group_key=%x,"+
 		"pay_req=%v", payReq.AssetId, payReq.GroupKey,
 		payReq.PayReqString)
-
-	if r.cfg.PriceOracle == nil {
-		return nil, fmt.Errorf("price oracle is not set")
-	}
 
 	// First, we'll perform some basic input validation.
 	var (

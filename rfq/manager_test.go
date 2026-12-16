@@ -22,6 +22,7 @@ import (
 	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/routing/route"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1340,14 +1341,100 @@ func TestHandleIncomingBuyAcceptAliasFailure(t *testing.T) {
 }
 
 // TestEstimateAssetUnitsNilOracle checks that EstimateAssetUnits
-// returns an error when no price oracle is set.
+// returns an error when neither a price oracle nor a portfolio pilot is
+// set.
 func TestEstimateAssetUnitsNilOracle(t *testing.T) {
 	t.Parallel()
 
-	_, err := EstimateAssetUnits(
-		context.Background(), nil,
+	manager, err := NewManager(ManagerCfg{})
+	require.NoError(t, err)
+
+	_, err = manager.EstimateAssetUnits(
+		context.Background(),
 		asset.NewSpecifierFromId(asset.ID{0x01}), 1000,
 		fn.None[route.Vertex](), "", IntentPayInvoice,
 	)
-	require.ErrorContains(t, err, "price oracle is not set")
+	require.ErrorContains(t, err, "no price oracle found")
+}
+
+// TestEstimateAssetUnitsPortfolioPilot checks that EstimateAssetUnits
+// queries a configured portfolio pilot and converts the amount at its rate.
+func TestEstimateAssetUnitsPortfolioPilot(t *testing.T) {
+	t.Parallel()
+
+	pilot := &mockPortfolioPilot{}
+	manager, err := NewManager(ManagerCfg{PortfolioPilot: pilot})
+	require.NoError(t, err)
+
+	spec := asset.NewSpecifierFromId(asset.ID{0x01})
+	peer := route.Vertex{0x02}
+	amtMsat := lnwire.MilliSatoshi(100_000_000_000)
+
+	units, err := manager.EstimateAssetUnits(
+		context.Background(), spec, amtMsat, fn.Some(peer), "meta",
+		IntentPayInvoice,
+	)
+	require.NoError(t, err)
+
+	// The mock pilot quotes 1,000 units per BTC, and the amount is one
+	// BTC.
+	require.EqualValues(t, 1000, units)
+
+	require.Equal(t, []AssetRateQuery{{
+		AssetSpecifier: spec,
+		Direction:      AssetTransferBuy,
+		Intent:         IntentPayInvoice,
+		PaymentAmount:  fn.Some(amtMsat),
+		PeerID:         fn.Some(peer),
+		OracleMetadata: fn.Some("meta"),
+	}}, pilot.rateQueries)
+}
+
+// TestEstimateAssetUnitsBuiltInPilot checks that EstimateAssetUnits, with
+// the built-in portfolio pilot, queries the price oracle's buy price with
+// the payment amount as the maximum, the peer and the metadata.
+func TestEstimateAssetUnitsBuiltInPilot(t *testing.T) {
+	t.Parallel()
+
+	spec := asset.NewSpecifierFromId(asset.ID{0x01})
+	peer := route.Vertex{0x02}
+	amtMsat := lnwire.MilliSatoshi(100_000_000_000)
+	rate := rfqmath.NewBigIntFixedPoint(2000, 0)
+
+	for _, sendPeerID := range []bool{false, true} {
+		oracle := &MockPriceOracle{}
+
+		// The built-in pilot forwards the peer only if configured to.
+		wantPeer := fn.None[route.Vertex]()
+		if sendPeerID {
+			wantPeer = fn.Some(peer)
+		}
+
+		oracle.On(
+			"QueryBuyPrice", mock.Anything, spec,
+			fn.None[uint64](), fn.Some(amtMsat),
+			fn.None[lnwire.MilliSatoshi](),
+			fn.None[rfqmsg.AssetRate](), wantPeer, "meta",
+			IntentPayInvoice,
+		).Return(&OracleResponse{
+			AssetRate: rfqmsg.NewAssetRate(
+				rate, time.Now().Add(time.Hour),
+			),
+		}, nil).Once()
+
+		manager, err := NewManager(ManagerCfg{
+			PriceOracle: oracle,
+			SendPeerId:  sendPeerID,
+		})
+		require.NoError(t, err)
+
+		units, err := manager.EstimateAssetUnits(
+			context.Background(), spec, amtMsat, fn.Some(peer),
+			"meta", IntentPayInvoice,
+		)
+		require.NoError(t, err)
+		require.EqualValues(t, 2000, units)
+
+		oracle.AssertExpectations(t)
+	}
 }

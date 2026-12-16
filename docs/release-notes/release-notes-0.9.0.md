@@ -35,8 +35,8 @@
   related) are deprecated, and tapd logs a warning when a price oracle
   is configured. They still work, and the built-in portfolio pilot still
   prices with the oracle, but a future release will price RFQ trades
-  only through a portfolio pilot. See the [portfolio pilot
-  guide](../portfolio_pilot.md).
+  only through a portfolio pilot. With an external pilot the oracle is
+  unused. See the [portfolio pilot guide](../portfolio_pilot.md).
 
 # New Features
 
@@ -253,7 +253,12 @@
 
 - `AddInvoice` and `DecodeAssetPayReq` now convert amounts in satoshis
   to asset units through the portfolio pilot. With an external pilot
-  they use the same rates as RFQ, and no price oracle is needed.
+  they use the same rates as RFQ, and no price oracle is needed. The
+  `AddInvoice` query carries the intent `INTENT_RECV_PAYMENT_HINT`
+  rather than `INTENT_PAY_INVOICE`, and the peer, which the built-in
+  pilot forwards to the oracle only with `priceoraclesendpeerid`. These
+  queries carry no `expiry_timestamp` or `asset_rate_hint`, so an
+  external pilot that requires an expiry fails both calls.
 
 - [PR#2403](https://github.com/lightninglabs/taproot-assets/pull/2403)
   periodically retries the broadcast of pending transfers, rather than
