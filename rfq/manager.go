@@ -117,7 +117,8 @@ type ManagerCfg struct {
 	PriceOracle PriceOracle
 
 	// PortfolioPilot is the portfolio pilot that will make financial
-	// decisions based on RFQ requests.
+	// decisions based on RFQ requests. If nil, the built-in pilot is
+	// used, which prices with PriceOracle.
 	PortfolioPilot PortfolioPilot
 
 	// ChannelLister is the channel lister that the RFQ manager will use to
@@ -242,6 +243,20 @@ type Manager struct {
 
 // NewManager creates a new RFQ manager.
 func NewManager(cfg ManagerCfg) (*Manager, error) {
+	// Fall back to the built-in portfolio pilot if no external one is
+	// configured, so that the manager always has a pilot to query.
+	if cfg.PortfolioPilot == nil {
+		portfolioPilot, err := newDefaultPortfolioPilot(
+			cfg.PriceOracle, cfg.SendPeerId,
+			cfg.AcceptPriceDeviationPpm,
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		cfg.PortfolioPilot = portfolioPilot
+	}
+
 	return &Manager{
 		cfg: cfg,
 
@@ -1135,6 +1150,14 @@ func (m *Manager) GetPriceDeviationPpm() uint64 {
 	return m.cfg.AcceptPriceDeviationPpm
 }
 
+// QueryAssetRates queries the active portfolio pilot, either the built-in or
+// an external one, for an asset rate.
+func (m *Manager) QueryAssetRates(ctx context.Context,
+	query AssetRateQuery) (rfqmsg.AssetRate, error) {
+
+	return m.cfg.PortfolioPilot.QueryAssetRates(ctx, query)
+}
+
 // ChannelMatchesFully checks a channel's assets against an asset specifier. If
 // the specifier is an asset ID, then all asset UTXOs must be of that specific
 // ID, if the specifier is a group key, then all assets in the channel must
@@ -1442,45 +1465,47 @@ func (m *Manager) QueryForwardsWithCount(ctx context.Context,
 	return m.cfg.ForwardStore.QueryForwardsWithCount(ctx, params)
 }
 
-// EstimateAssetUnits is a helper function that queries our price oracle to find
-// out how many units of an asset are needed to evaluate to the provided amount
-// in milli satoshi. It returns an error if the price oracle is nil.
-func EstimateAssetUnits(ctx context.Context, oracle PriceOracle,
+// EstimateAssetUnits queries the active portfolio pilot to find out how many
+// units of an asset are needed to evaluate to the provided amount in milli
+// satoshi. The built-in pilot returns an error if no price oracle is set.
+func (m *Manager) EstimateAssetUnits(ctx context.Context,
 	specifier asset.Specifier, amtMsat lnwire.MilliSatoshi,
 	counterparty fn.Option[route.Vertex], metadata string,
 	intent PriceQueryIntent) (uint64, error) {
 
-	if oracle == nil {
-		return 0, fmt.Errorf("price oracle is not set")
-	}
-
-	oracleRes, err := oracle.QueryBuyPrice(
-		ctx, specifier, fn.None[uint64](), fn.Some(amtMsat),
-		fn.None[lnwire.MilliSatoshi](), fn.None[rfqmsg.AssetRate](),
-		counterparty, metadata, intent,
-	)
+	// The built-in pilot maps a buy query onto the oracle's buy price,
+	// with the payment amount as the maximum and no asset amount, swap
+	// amount or rate hint.
+	assetRate, err := m.QueryAssetRates(ctx, AssetRateQuery{
+		AssetSpecifier: specifier,
+		Direction:      AssetTransferBuy,
+		Intent:         intent,
+		PaymentAmount:  fn.Some(amtMsat),
+		PeerID:         counterparty,
+		OracleMetadata: fn.Some(metadata),
+	})
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("query asset rates: %w", err)
 	}
 
-	if oracleRes.Err != nil {
-		return 0, fmt.Errorf("cannot query oracle: %v",
-			oracleRes.Err.Error())
-	}
-
-	// Ensure the oracle returned a usable rate. The coefficient is
+	// Ensure the pilot returned a usable rate. The coefficient is
 	// used as a divisor in downstream conversion arithmetic and
 	// must be non-zero.
-	rate := oracleRes.AssetRate.Rate
+	rate := assetRate.Rate
 	if rate.Coefficient.IsZero() {
-		return 0, fmt.Errorf("oracle returned empty asset rate")
+		return 0, fmt.Errorf("portfolio pilot returned empty asset " +
+			"rate")
 	}
 
-	assetUnits := rfqmath.MilliSatoshiToUnits(
-		amtMsat, oracleRes.AssetRate.Rate,
-	)
+	assetUnits, ok := rfqmath.MilliSatoshiToUnits(
+		amtMsat, rate,
+	).ScaleTo(0).ToUint64Checked()
+	if !ok {
+		return 0, fmt.Errorf("asset units for %v at the portfolio "+
+			"pilot's rate don't fit in a uint64", amtMsat)
+	}
 
-	return assetUnits.ScaleTo(0).ToUint64(), nil
+	return assetUnits, nil
 }
 
 // PeerAcceptedBuyQuoteEvent is an event that is broadcast when the RFQ manager

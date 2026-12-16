@@ -105,27 +105,40 @@ type Negotiator struct {
 	*fn.ContextGuard
 }
 
+// newDefaultPortfolioPilot creates the built-in portfolio pilot, which prices
+// with the given price oracle.
+func newDefaultPortfolioPilot(oracle PriceOracle, sendPeerID bool,
+	acceptPriceDeviationPpm uint64) (PortfolioPilot, error) {
+
+	cfg := InternalPortfolioPilotConfig{
+		PriceOracle:                 oracle,
+		ForwardPeerIDToOracle:       sendPeerID,
+		AcceptPriceDeviationPpm:     acceptPriceDeviationPpm,
+		MinAssetRatesExpiryLifetime: minAssetRatesExpiryLifetime,
+	}
+	portfolioPilot, err := NewInternalPortfolioPilot(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("create internal portfolio pilot: %w",
+			err)
+	}
+
+	return &portfolioPilot, nil
+}
+
 // NewNegotiator creates a new quote negotiator.
 func NewNegotiator(cfg NegotiatorCfg) (*Negotiator, error) {
 	// If the portfolio pilot is not specified, then we will use the
 	// internal portfolio pilot.
 	if cfg.PortfolioPilot == nil {
-		// nolint: lll
-		cfgPortfolioPilot := InternalPortfolioPilotConfig{
-			PriceOracle:                 cfg.PriceOracle,
-			ForwardPeerIDToOracle:       cfg.SendPeerId,
-			AcceptPriceDeviationPpm:     cfg.AcceptPriceDeviationPpm,
-			MinAssetRatesExpiryLifetime: minAssetRatesExpiryLifetime,
-		}
-		portfolioPilot, err := NewInternalPortfolioPilot(
-			cfgPortfolioPilot,
+		portfolioPilot, err := newDefaultPortfolioPilot(
+			cfg.PriceOracle, cfg.SendPeerId,
+			cfg.AcceptPriceDeviationPpm,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("create internal portfolio "+
-				"pilot: %w", err)
+			return nil, err
 		}
 
-		cfg.PortfolioPilot = &portfolioPilot
+		cfg.PortfolioPilot = portfolioPilot
 	}
 
 	return &Negotiator{

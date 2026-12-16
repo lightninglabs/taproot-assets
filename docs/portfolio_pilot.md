@@ -104,9 +104,8 @@ Options under `experimental.rfq.`:
 - `priceoraclesendpeerid`: send the counterparty's pubkey to the oracle.
 - `skipquoteacceptverify`: tests only.
 
-With an external pilot, tapd still queries the price oracle directly for
-`DecodeAssetPayReq` and for `AddInvoice` amounts given in satoshis. Configure
-an oracle that agrees with the pilot, or those calls fail.
+`DecodeAssetPayReq` and `AddInvoice` amounts given in satoshis are priced
+through the pilot's `QueryAssetRates`, so an external pilot needs no oracle.
 
 ## The Example Pilot
 
@@ -225,7 +224,11 @@ the example pilot are reference implementations.
 - `QueryAssetRates`: our own rate, attached as a hint to outgoing requests
   when `sendpricehint` is set. The intent is `INTENT_PAY_INVOICE_HINT` for
   sell orders and `INTENT_RECV_PAYMENT_HINT` for buy orders. An error sends
-  the request without a hint.
+  the request without a hint. tapd also converts invoice amounts with it: a
+  buy query with the intent `INTENT_RECV_PAYMENT_HINT` and the peer for
+  `AddInvoice` amounts given in satoshis, and a sell query with the intent
+  `INTENT_PAY_INVOICE` for `DecodeAssetPayReq`. These carry no
+  `expiry_timestamp` or `asset_rate_hint`. An error fails those calls.
 
 Calls arrive concurrently and carry no deadline. tapd does not retry. Persist
 any state, such as reserved inventory, before returning an accept.

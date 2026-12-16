@@ -492,6 +492,18 @@
   return an error for transfers abandoned or superseded by the re-org
   watcher.
 
+* `AddInvoice`, for an amount given in satoshis, and `DecodeAssetPayReq`
+  now convert the amount to asset units at the rate of the portfolio
+  pilot's `QueryAssetRates`, instead of querying the price oracle
+  directly. With an external pilot both calls now use the pilot's rate,
+  and no longer require a price oracle. The `AddInvoice` query carries
+  the intent `INTENT_RECV_PAYMENT_HINT`, instead of `INTENT_PAY_INVOICE`,
+  and the peer, which the built-in pilot forwards to the oracle only with
+  `priceoraclesendpeerid`. External pilots now receive these queries with
+  no `expiry_timestamp` or `asset_rate_hint`, where before they only saw
+  the negotiator's queries, which set an expiry. A pilot that requires an
+  expiry fails both calls.
+
 ## tapcli Updates
 
 ## Config Changes
@@ -589,6 +601,11 @@
   they can't look up an asset they haven't seen before, so creating an
   address for it or funding an asset channel with it fails until they
   upgrade.
+
+* `rfq.EstimateAssetUnits` becomes a method of `rfq.Manager` that queries
+  the portfolio pilot, and the `tapconfig.Config` fields `PriceOracle`
+  and `PriceOracleSendPeerID` are removed. `rfq.NewManager` creates the
+  built-in pilot when no external pilot is configured.
 
 ## Performance Improvements
 
