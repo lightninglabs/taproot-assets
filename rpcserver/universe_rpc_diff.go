@@ -8,7 +8,6 @@ import (
 	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/mssmt"
 	"github.com/lightninglabs/taproot-assets/taprpc"
-	"github.com/lightninglabs/taproot-assets/taprpc/universerpc"
 	unirpc "github.com/lightninglabs/taproot-assets/taprpc/universerpc"
 	"github.com/lightninglabs/taproot-assets/taptls"
 	"github.com/lightninglabs/taproot-assets/universe"
@@ -141,7 +140,7 @@ func (r *RpcUniverseDiff) RootNode(ctx context.Context,
 	if err != nil {
 		return universe.Root{}, err
 	}
-	rootReq := &universerpc.AssetRootQuery{
+	rootReq := &unirpc.AssetRootQuery{
 		Id: uniID,
 	}
 
@@ -261,7 +260,7 @@ func (r *RpcUniverseDiff) FetchProofLeaf(ctx context.Context,
 		return nil, err
 	}
 
-	uProofs, err := r.conn.QueryProof(ctx, &universerpc.UniverseKey{
+	uProofs, err := r.conn.QueryProof(ctx, &unirpc.UniverseKey{
 		Id:      uniID,
 		LeafKey: marshalLeafKey(key),
 	})
@@ -311,7 +310,7 @@ func (r *RpcUniverseDiff) FetchProofLeaf(ctx context.Context,
 func (r *RpcUniverseDiff) SyncDelta(ctx context.Context, sinceSeq uint64,
 	pageSize int32) (*universe.DeltaPage, error) {
 
-	resp, err := r.conn.SyncDelta(ctx, &universerpc.SyncDeltaRequest{
+	resp, err := r.conn.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
 		SinceSeq:    sinceSeq,
 		PageSize:    pageSize,
 		TreeVersion: universe.TreeVersion,
