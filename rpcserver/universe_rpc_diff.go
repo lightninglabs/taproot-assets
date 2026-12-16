@@ -61,24 +61,37 @@ func NewRpcUniverseDiff(tlsPolicy taptls.Policy,
 	}, nil
 }
 
-func unmarshalMerkleSumNode(root *unirpc.MerkleSumNode) mssmt.Node {
+func unmarshalMerkleSumNode(root *unirpc.MerkleSumNode) (mssmt.Node, error) {
+	if root == nil {
+		return nil, fmt.Errorf("mssmt root must be set")
+	}
+
 	var nodeHash mssmt.NodeHash
 	copy(nodeHash[:], root.RootHash)
 
-	return mssmt.NewComputedBranch(nodeHash, uint64(root.RootSum))
+	return mssmt.NewComputedBranch(nodeHash, uint64(root.RootSum)), nil
 }
 
 func unmarshalUniverseRoot(
 	root *unirpc.UniverseRoot) (universe.Root, error) {
+
+	if root == nil {
+		return universe.Root{}, fmt.Errorf("universe root must be set")
+	}
 
 	id, err := UnmarshalUniID(root.Id)
 	if err != nil {
 		return universe.Root{}, err
 	}
 
+	node, err := unmarshalMerkleSumNode(root.MssmtRoot)
+	if err != nil {
+		return universe.Root{}, err
+	}
+
 	return universe.Root{
 		ID:   id,
-		Node: unmarshalMerkleSumNode(root.MssmtRoot),
+		Node: node,
 	}, nil
 }
 
@@ -87,15 +100,12 @@ func unmarshalUniverseRoots(
 
 	uniRoots := make([]universe.Root, 0, len(roots))
 	for _, root := range roots {
-		id, err := UnmarshalUniID(root.Id)
+		uniRoot, err := unmarshalUniverseRoot(root)
 		if err != nil {
 			return nil, err
 		}
 
-		uniRoots = append(uniRoots, universe.Root{
-			ID:   id,
-			Node: unmarshalMerkleSumNode(root.MssmtRoot),
-		})
+		uniRoots = append(uniRoots, uniRoot)
 	}
 
 	return uniRoots, nil

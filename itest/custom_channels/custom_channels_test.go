@@ -64,6 +64,10 @@ var testCases = []*ccTestCase{
 		test: testCustomChannelsBtcHtlcRemoteForceClose,
 	},
 	{
+		name: "btc htlc second level batch",
+		test: testCustomChannelsBtcHtlcSecondLevelBatch,
+	},
+	{
 		name: "btc dust limit balance",
 		test: testCustomChannelsBtcDustLimitBalance,
 	},

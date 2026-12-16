@@ -291,7 +291,7 @@ itest-cc-compat: build-itest-integrated clean-cc-itest-logs
 
 build-compat-binary:
 	@$(call print, "Building compat binary for $(version).")
-	@scripts/build-compat-binary.sh $(version)
+	@scripts/build-compat-binary.sh $(version) $(lnd) $(lndclient)
 
 itest-cc-parallel: build-itest build-itest-cc-binary clean-cc-itest-logs
 	@$(call print, "Running custom channel integration tests in parallel.")

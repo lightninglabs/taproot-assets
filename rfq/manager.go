@@ -74,6 +74,10 @@ type ScidAliasManager interface {
 	// channel.
 	FetchBaseAlias(ctx context.Context,
 		alias lnwire.ShortChannelID) (lnwire.ShortChannelID, error)
+
+	// LocalAliases returns every SCID in the local alias store: the
+	// aliases of all channels and the base SCIDs they map to.
+	LocalAliases(ctx context.Context) ([]lnwire.ShortChannelID, error)
 }
 
 type (
@@ -1373,6 +1377,13 @@ func (m *Manager) RfqToHopHint(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("unable to get inbound channel "+
 			"policy for channel with ID %d: %w", channelID, err)
+	}
+
+	// The peer's policy is only known once its channel update has reached
+	// us, which can trail the opening of the channel.
+	if inboundPolicy == nil {
+		return nil, fmt.Errorf("inbound channel policy for channel "+
+			"with ID %d not known yet", channelID)
 	}
 
 	peerPub, err := btcec.ParsePubKey(peerPubKey[:])

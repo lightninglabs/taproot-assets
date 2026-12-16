@@ -35,6 +35,15 @@
   Once the retention budget is spent the run stops at the page boundary and
   the next round resumes from the persisted cursor.
 
+- [Plain BTC channel requests no longer wait on the aux sweeper's contract
+  resolver](https://github.com/lightninglabs/taproot-assets-private/pull/286). The
+  `ResolveContract`, `DeriveSweepAddr` and `NotifyBroadcast` hooks now answer
+  requests that carry no asset data before handing them to the single
+  resolver goroutine. Previously a proof courier that did not answer during
+  the force close of one asset channel parked that goroutine, and with it
+  every justice transaction and sweep of every other channel of the node,
+  plain BTC channels included.
+
 - [Force closes of asset channels with a plain BTC-only HTLC in flight are
   now resolved](https://github.com/lightninglabs/taproot-assets/pull/2401).
   Importing such a commitment transaction previously failed because no
@@ -371,11 +380,10 @@
   the negotiated local and remote channel configs (dust limit, CSV
   delay), which makes it consistent with the commitment that is
   re-derived on an immediate force close. A new aux channel feature bit,
-  `negotiated-chan-cfg`, is advertised as optional. When a peer doesn't
-  signal it, the previous derivation from zeroed configs is used so that
-  channels can still be opened with older versions. The next release
-  will make the feature required, at which point peers that don't signal
-  it are rejected.
+  `negotiated-chan-cfg`, is advertised as optional. The commitment is
+  derived from the negotiated configs whether or not a peer signals the
+  feature, as tapd v0.8.9 in litd v0.17.12 does as well, so channels can
+  be opened with it.
 
 - [PR#2202](https://github.com/lightninglabs/taproot-assets/pull/2202)
   adds cursor-based delta sync to the universe federation. Each server

@@ -11,6 +11,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/rfqmath"
 	"github.com/lightninglabs/taproot-assets/rfqmsg"
+	"github.com/lightningnetwork/lnd/aliasmgr"
 	"github.com/lightningnetwork/lnd/lnutils"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/routing/route"
@@ -370,6 +371,26 @@ func (n *Negotiator) HandleIncomingQuoteRequest(ctx context.Context,
 	// The portfolio pilot might be an external service, responses could be
 	// delayed.
 	n.Goroutine(func() error {
+		// The requester picks the request ID, and the SCID of the
+		// quote is derived from it. The quote's policy is looked up by
+		// that SCID, which lnd only accepts as an alias, and every ID
+		// we create ourselves yields one. We refuse any other SCID
+		// before a policy is registered for it, as it could otherwise
+		// be the SCID of one of our real channels.
+		id := request.MsgID()
+		scid := lnwire.NewShortChanIDFromInt(uint64(id.Scid()))
+		if !aliasmgr.IsAlias(scid) {
+			msg := rfqmsg.NewReject(
+				request.MsgPeer(), id, rfqmsg.NewRejectErr(
+					"request ID SCID is not an alias",
+				),
+			)
+			sendOutgoingMsg(msg)
+
+			return fmt.Errorf("quote request SCID %v is not an "+
+				"alias", scid)
+		}
+
 		var (
 			sellReq          *rfqmsg.SellRequest
 			maxRemoteBalance uint64

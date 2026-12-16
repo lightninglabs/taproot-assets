@@ -937,6 +937,15 @@ func (c *Custodian) receiveProofs(addr *address.Tap, op wire.OutPoint,
 		}
 	}
 
+	// Every proof of the output must verify before any of them is
+	// imported. Each import commits on its own, so a proof that only fails
+	// verification on its own import would leave the assets imported
+	// before it in an output that also commits to an asset we hold no
+	// valid proof for, which we could never spend.
+	if err := c.verifyReceiveProofs(proofs); err != nil {
+		return err
+	}
+
 	for _, addrProof := range proofs {
 		if err := c.importProof(addrProof); err != nil {
 			return err
@@ -1010,6 +1019,32 @@ func (c *Custodian) fetchProof(ctx context.Context, addr *address.Tap,
 		scriptKeyBytes, assetID[:])
 
 	return addrProof, nil
+}
+
+// verifyReceiveProofs fully verifies every received proof of a receive. Each
+// proof gets the same timeout as its import.
+func (c *Custodian) verifyReceiveProofs(
+	proofs []*proof.AnnotatedProof) error {
+
+	verifier := c.cfg.ProofVerifier
+	if verifier == nil {
+		verifier = &proof.BaseVerifier{}
+	}
+
+	for _, addrProof := range proofs {
+		ctx, cancel := c.CtxBlocking()
+		_, err := verifier.Verify(
+			ctx, bytes.NewReader(addrProof.Blob),
+			c.verifierCtx(ctx, nil),
+		)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("unable to verify received proof: "+
+				"%w", err)
+		}
+	}
+
+	return nil
 }
 
 // importProof verifies a received proof and takes the asset it proves into
@@ -2029,6 +2064,7 @@ func (c *Custodian) setReceiveCompleted(event *address.Event,
 	// authority on what the receive holds — the proof-file mirror
 	// trails it through the outbox, and a mirror still catching up
 	// must not hold the event back.
+	var receivedProofs []*proof.AnnotatedProof
 	for assetID, output := range event.Outputs {
 		loc := proof.Locator{
 			AssetID:   &assetID,
@@ -2058,7 +2094,7 @@ func (c *Custodian) setReceiveCompleted(event *address.Event,
 			continue
 		}
 
-		received, err := c.receivedAsset(ctxt, loc)
+		blob, received, err := c.receivedProof(ctxt, loc)
 		if err != nil {
 			return fmt.Errorf("error fetching received asset %s: "+
 				"%w", assetID, err)
@@ -2073,6 +2109,24 @@ func (c *Custodian) setReceiveCompleted(event *address.Event,
 			return fmt.Errorf("received amount %d of asset %s "+
 				"doesn't match event output amount %d",
 				received.Amount, assetID, output.Amount)
+		}
+
+		receivedProofs = append(receivedProofs, &proof.AnnotatedProof{
+			Locator: loc,
+			Blob:    blob,
+		})
+	}
+
+	// A proof can reach the archive by a path that doesn't check the
+	// anchor output of a receive that uses send manifests, such as an
+	// import over RPC. So the event is only completed once its proofs
+	// disclose the full content of the output.
+	if event.Addr.UsesSendManifests() {
+		err = verifyReceiveOutput(
+			event.Addr.Tap, event.Outpoint, receivedProofs,
+		)
+		if err != nil {
+			return err
 		}
 	}
 
@@ -2102,27 +2156,29 @@ func (c *Custodian) setReceiveCompleted(event *address.Event,
 	return nil
 }
 
-// receivedAsset returns the asset of the proof that the proof archive holds
-// for the given locator.
-func (c *Custodian) receivedAsset(ctx context.Context,
-	loc proof.Locator) (*asset.Asset, error) {
+// receivedProof returns the proof that the proof archive holds for the given
+// locator, and the asset of its last state.
+func (c *Custodian) receivedProof(ctx context.Context,
+	loc proof.Locator) (proof.Blob, *asset.Asset, error) {
 
 	blob, err := c.cfg.ProofArchive.FetchProof(ctx, loc)
 	if err != nil {
-		return nil, fmt.Errorf("unable to fetch proof: %w", err)
+		return nil, nil, fmt.Errorf("unable to fetch proof: %w", err)
 	}
 
 	file, err := blob.AsFile()
 	if err != nil {
-		return nil, fmt.Errorf("unable to decode proof file: %w", err)
+		return nil, nil, fmt.Errorf("unable to decode proof file: %w",
+			err)
 	}
 
 	lastProof, err := file.LastProof()
 	if err != nil {
-		return nil, fmt.Errorf("unable to decode last proof: %w", err)
+		return nil, nil, fmt.Errorf("unable to decode last proof: %w",
+			err)
 	}
 
-	return &lastProof.Asset, nil
+	return blob, &lastProof.Asset, nil
 }
 
 // RegisterSubscriber adds a new subscriber to the set of subscribers that will

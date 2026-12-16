@@ -796,3 +796,117 @@ func TestAssetSalePolicyRejectsNonBtcHtlc(t *testing.T) {
 	))
 	require.Equal(t, htlc.AmountOutMsat, policy.CurrentAmountMsat)
 }
+
+// TestRegisterPolicyScidInUse tests that a quote whose SCID already has a
+// registered policy is refused before it is persisted, so it can't replace the
+// policy registered for that SCID.
+func TestRegisterPolicyScidInUse(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	// sameScid returns an ID that differs from the given one but yields
+	// the same SCID.
+	sameScid := func(id rfqmsg.ID) rfqmsg.ID {
+		other := id
+		other[0] ^= 0xff
+
+		return other
+	}
+	newBuyAccept := func(id rfqmsg.ID) rfqmsg.BuyAccept {
+		request := rfqmsg.BuyRequest{
+			Peer:        peer2,
+			ID:          sameScid(id),
+			AssetMaxAmt: 1_000,
+		}
+
+		return *rfqmsg.NewBuyAcceptFromRequest(
+			request, testQuoteRate(), fn.None[uint64](),
+		)
+	}
+	newSellAccept := func(id rfqmsg.ID) rfqmsg.SellAccept {
+		request := rfqmsg.SellRequest{
+			Peer:          peer2,
+			ID:            sameScid(id),
+			PaymentMaxAmt: 1_000,
+		}
+
+		return *rfqmsg.NewSellAcceptFromRequest(
+			request, testQuoteRate(), fn.None[uint64](),
+		)
+	}
+
+	// The alias store holds the SCID of an existing channel alias, which a
+	// quote of either kind may not take either.
+	aliasAccept, _ := testBuyAccept(t)
+	aliasScid := lnwire.NewShortChanIDFromInt(
+		uint64(aliasAccept.ShortChannelId()),
+	)
+
+	trace := &callTrace{}
+	handler, err := NewOrderHandler(OrderHandlerCfg{
+		PolicyStore: &traceStore{trace: trace},
+		AliasManager: &mockAliasManager{
+			aliases: []lnwire.ShortChannelID{aliasScid},
+		},
+	})
+	require.NoError(t, err)
+
+	buyAccept, _ := testBuyAccept(t)
+	sellAccept, _ := testSellAccept(t)
+	require.NoError(t, handler.RegisterAssetSalePolicy(ctx, *buyAccept))
+	require.NoError(t, handler.RegisterAssetPurchasePolicy(
+		ctx, *sellAccept,
+	))
+	require.Len(t, trace.calls, 2)
+
+	// A quote of either kind that reuses the SCID of a policy of either
+	// kind is refused.
+	err = handler.RegisterAssetSalePolicy(ctx, newBuyAccept(buyAccept.ID))
+	require.ErrorContains(t, err, "already registered")
+
+	err = handler.RegisterAssetSalePolicy(ctx, newBuyAccept(sellAccept.ID))
+	require.ErrorContains(t, err, "already registered")
+
+	err = handler.RegisterAssetPurchasePolicy(
+		ctx, newSellAccept(sellAccept.ID),
+	)
+	require.ErrorContains(t, err, "already registered")
+
+	err = handler.RegisterAssetPurchasePolicy(
+		ctx, newSellAccept(buyAccept.ID),
+	)
+	require.ErrorContains(t, err, "already registered")
+
+	err = handler.RegisterAssetSalePolicy(
+		ctx, newBuyAccept(aliasAccept.ID),
+	)
+	require.ErrorContains(t, err, "already a local alias")
+
+	err = handler.RegisterAssetPurchasePolicy(
+		ctx, newSellAccept(aliasAccept.ID),
+	)
+	require.ErrorContains(t, err, "already a local alias")
+
+	// None of the refused quotes was persisted, and the registered
+	// policies are still the original ones.
+	require.Len(t, trace.calls, 2)
+	_, ok := handler.policies.Load(aliasAccept.ShortChannelId())
+	require.False(t, ok)
+
+	for _, id := range []rfqmsg.ID{buyAccept.ID, sellAccept.ID} {
+		policy, ok := handler.policies.Load(id.Scid())
+		require.True(t, ok)
+		require.Equal(t, id, policy.RfqID())
+	}
+
+	buyQuote, ok := handler.localBuyQuotes.Load(buyAccept.ShortChannelId())
+	require.True(t, ok)
+	require.Equal(t, buyAccept.ID, buyQuote.ID)
+
+	sellQuote, ok := handler.localSellQuotes.Load(
+		sellAccept.ShortChannelId(),
+	)
+	require.True(t, ok)
+	require.Equal(t, sellAccept.ID, sellQuote.ID)
+}

@@ -886,6 +886,23 @@ func (p *ChainPorter) retryUnbroadcastParcels(ctx context.Context,
 		return
 	}
 
+	// backOff schedules the next attempt for a transfer under its
+	// exponential backoff, returning the backoff state it recorded and
+	// the delay until that attempt.
+	backOff := func(txHash chainhash.Hash) (broadcastBackoff,
+		time.Duration) {
+
+		state := backoffs[txHash]
+		state.attempts++
+		delay := broadcastBackoffDelay(
+			baseInterval, maxBackoff, state.attempts,
+		)
+		state.nextAttempt = time.Now().Add(delay)
+		backoffs[txHash] = state
+
+		return state, delay
+	}
+
 	seen := make(map[chainhash.Hash]struct{}, len(parcels))
 	now := time.Now()
 	for _, parcel := range parcels {
@@ -913,14 +930,7 @@ func (p *ChainPorter) retryUnbroadcastParcels(ctx context.Context,
 				log.Infof("Stopped retrying broadcast for "+
 					"transfer %v: %v", txHash, err)
 			} else {
-				state := backoffs[txHash]
-				state.attempts++
-				delay := broadcastBackoffDelay(
-					baseInterval, maxBackoff,
-					state.attempts,
-				)
-				state.nextAttempt = time.Now().Add(delay)
-				backoffs[txHash] = state
+				state, delay := backOff(txHash)
 
 				log.Warnf("Broadcast retry failed for "+
 					"transfer %v (attempt %d, next retry "+
@@ -930,7 +940,15 @@ func (p *ChainPorter) retryUnbroadcastParcels(ctx context.Context,
 			continue
 		}
 
-		delete(backoffs, txHash)
+		// A published anchor whose broadcast could not be recorded
+		// leaves the transfer unbroadcast, so the next pass lists it
+		// again. Back it off as a failed attempt rather than
+		// republishing it on every pass.
+		if parcel.BroadcastAt.IsNone() {
+			backOff(txHash)
+		} else {
+			delete(backoffs, txHash)
+		}
 		p.ensureParcelDriver(parcel)
 	}
 

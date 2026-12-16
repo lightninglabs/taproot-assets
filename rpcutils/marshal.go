@@ -87,6 +87,10 @@ func UnmarshalKeyDescriptor(
 
 // UnmarshalScriptKey parses the RPC script key into the native counterpart.
 func UnmarshalScriptKey(rpcKey *taprpc.ScriptKey) (*asset.ScriptKey, error) {
+	if rpcKey == nil {
+		return nil, fmt.Errorf("script key must be set")
+	}
+
 	var (
 		scriptKey = asset.ScriptKey{
 			TweakedScriptKey: &asset.TweakedScriptKey{

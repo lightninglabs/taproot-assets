@@ -81,6 +81,14 @@ func ignoreTupleDecoder(r io.Reader, val any, buf *[8]byte, l uint64) error {
 			return err
 		}
 
+		// The serialized key decoder admits the all-zero empty key,
+		// which isn't a valid public key. An ignore tuple names a real
+		// script key, which LeafScriptKey parses, so we refuse it.
+		if prevID.ScriptKey == (asset.SerializedKey{}) {
+			return fmt.Errorf("ignore tuple script key is the " +
+				"empty key")
+		}
+
 		var amt uint64
 		if err = tlv.DUint64(r, &amt, buf, 8); err != nil {
 			return err

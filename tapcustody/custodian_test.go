@@ -1881,6 +1881,61 @@ func TestV2UndisclosedAssetsViaUniverse(t *testing.T) {
 	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
 }
 
+// TestV2UndisclosedAssetsViaStake tests that the custodian doesn't complete a
+// V2 receive whose anchor output commits to an undisclosed asset when its
+// proof is staked directly, as the RegisterTransfer and ImportProof RPCs do,
+// after the proof courier path refused it.
+func TestV2UndisclosedAssetsViaStake(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	r := newV2Receiver(h)
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	subscriber := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	err := h.c.RegisterSubscriber(subscriber, false, time.Time{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, h.c.RemoveSubscriber(subscriber))
+	})
+
+	fragment, mockProof := r.newUndisclosedTransfer(100)
+
+	type receiveEvent = tapcustody.AssetReceiveEvent
+	waitForUndisclosed := func() {
+		require.Eventually(t, func() bool {
+			select {
+			case item := <-subscriber.NewItemCreated.ChanOut():
+				event, ok := item.(*receiveEvent)
+				if !ok || event.OutPoint != fragment.OutPoint {
+					return false
+				}
+
+				return errors.Is(
+					event.Error,
+					tapcustody.ErrUndisclosedAssets,
+				)
+
+			default:
+				return false
+			}
+		}, eventTimeout, testPollInterval)
+	}
+
+	r.sendFragment(fragment)
+	waitForUndisclosed()
+
+	require.NoError(t, h.c.StakeReceive(context.Background(), mockProof))
+	waitForUndisclosed()
+
+	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
+}
+
 // TestV2ProofGroupMismatch tests that the custodian publishes an error event
 // for, and doesn't complete, the event of a send fragment for an address with
 // a group key that has an output for an asset without a group key, for either

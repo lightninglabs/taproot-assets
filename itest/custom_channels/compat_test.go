@@ -28,18 +28,37 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// compatVersions lists the historical release versions to test backward
+// compatVersion is a historical release to test backward compatibility
+// against. A release is shipped in litd, which builds it against its own lnd
+// and lndclient versions rather than the ones the tag pins, so the release is
+// built against those.
+type compatVersion struct {
+	// tag is the git tag of the release.
+	tag string
+
+	// lnd is the lnd version that litd builds the release against.
+	lnd string
+
+	// lndclient is the lndclient version that litd builds the release
+	// against.
+	lndclient string
+}
+
+// compatVersions lists the historical releases to test backward
 // compatibility against. Update this list before each release to include
 // the latest 2 minor versions. v0.8.9 is the earliest release that supports
 // the split-tree-v1 feature, which the current build requires of its peers,
 // so it is our baseline.
-var compatVersions = []string{
-	"v0.8.9",
-}
+var compatVersions = []compatVersion{{
+	// Shipped in litd v0.17.12.
+	tag:       "v0.8.9",
+	lnd:       "v0.21.8-beta",
+	lndclient: "v0.21.0-2",
+}}
 
 // buildCompatBinary builds or retrieves a cached tapd-integrated binary for
-// the given version tag. It returns the path to the binary.
-func buildCompatBinary(t *testing.T, version string) string {
+// the given historical release. It returns the path to the binary.
+func buildCompatBinary(t *testing.T, version compatVersion) string {
 	t.Helper()
 
 	// Locate the build script relative to the repo root.
@@ -55,11 +74,13 @@ func buildCompatBinary(t *testing.T, version string) string {
 
 	// Run the build script. It prints the binary path on stdout.
 	//nolint:gosec
-	cmd := exec.Command(script, version)
+	cmd := exec.Command(
+		script, version.tag, version.lnd, version.lndclient,
+	)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	require.NoError(t, err, "unable to build compat binary for %s",
-		version)
+		version.tag)
 
 	binaryPath := strings.TrimSpace(string(out))
 	require.FileExists(t, binaryPath)
@@ -80,7 +101,7 @@ func TestBackwardsCompatChannels(t *testing.T) {
 
 	for _, version := range compatVersions {
 		version := version
-		t.Run(version, func(t *testing.T) {
+		t.Run(version.tag, func(t *testing.T) {
 			runCompatScenario(t, version)
 		})
 	}
@@ -88,17 +109,19 @@ func TestBackwardsCompatChannels(t *testing.T) {
 
 // runCompatScenario runs the cooperative-close compat scenario against a single
 // historical version.
-func runCompatScenario(t *testing.T, version string) {
+func runCompatScenario(t *testing.T, version compatVersion) {
 	t.Helper()
 
 	// Build or retrieve the old binary that Charlie will run.
 	oldBinary := buildCompatBinary(t, version)
-	t.Logf("Using compat binary for %s: %s", version, oldBinary)
+	t.Logf("Using compat binary for %s: %s", version.tag, oldBinary)
 
 	runWithCompatHarness(t, func(ctx context.Context,
 		net *itest.IntegratedNetworkHarness, ht *ccHarnessTest) {
 
-		runBackwardsCompatLifecycle(ctx, net, ht, oldBinary, version)
+		runBackwardsCompatLifecycle(
+			ctx, net, ht, oldBinary, version.tag,
+		)
 	})
 }
 
