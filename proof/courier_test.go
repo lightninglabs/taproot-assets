@@ -63,7 +63,6 @@ func TestUniverseRpcCourierLocalArchiveShortCut(t *testing.T) {
 		localArchive:  localArchive,
 		rawConn:       nil,
 		backoffHandle: nil,
-		subscribers:   nil,
 	}
 
 	var progressCount atomic.Uint32
@@ -836,5 +835,34 @@ func TestUniverseRpcCourierGroupPublishRetry(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestCourierEventPublisher tests that the couriers publish their events
+// through the publisher their user sets, and publish nothing without one.
+func TestCourierEventPublisher(t *testing.T) {
+	t.Parallel()
+
+	event := NewBackoffWaitEvent(time.Second, 1, SendTransferType)
+
+	type eventCourier interface {
+		Courier
+		publishSubscriberEvent(fn.Event)
+	}
+	couriers := []eventCourier{
+		&HashMailCourier{},
+		&UniverseRpcCourier{},
+	}
+
+	for _, courier := range couriers {
+		// Without a publisher, publishing is a no-op.
+		courier.publishSubscriberEvent(event)
+
+		var published []fn.Event
+		courier.SetEventPublisher(func(e fn.Event) {
+			published = append(published, e)
+		})
+		courier.publishSubscriberEvent(event)
+		require.Equal(t, []fn.Event{event}, published)
 	}
 }

@@ -91,9 +91,10 @@ type Courier interface {
 	ReceiveProof(context.Context, Recipient,
 		Locator) (*AnnotatedProof, error)
 
-	// SetSubscribers sets the set of subscribers that will be notified
-	// of proof courier related events.
-	SetSubscribers(map[uint64]*fn.EventReceiver[fn.Event])
+	// SetEventPublisher sets the function the courier publishes its events
+	// with, such as the start of a backoff wait. The courier's user owns
+	// the subscribers the function notifies, and guards them itself.
+	SetEventPublisher(publish func(fn.Event))
 
 	// Close stops the courier instance.
 	Close() error
@@ -838,13 +839,12 @@ type HashMailCourier struct {
 	// with the hashmail server.
 	mailbox ProofMailbox
 
-	// subscribers is a map of components that want to be notified on new
-	// events, keyed by their subscription ID.
-	subscribers map[uint64]*fn.EventReceiver[fn.Event]
+	// publish publishes the courier's events to the subscribers of the
+	// courier's user, if set.
+	publish func(fn.Event)
 
-	// subscriberMtx guards the subscribers map and access to the
-	// subscriptionID.
-	subscriberMtx sync.Mutex
+	// publishMtx guards publish.
+	publishMtx sync.Mutex
 }
 
 // NewHashMailCourier creates a new hashmail proof courier service handle.
@@ -858,7 +858,6 @@ func NewHashMailCourier(ctx context.Context, cfg *HashMailCourierCfg,
 		tlsPolicy:     tlsPolicy,
 		transferLog:   transferLog,
 		backoffHandle: NewBackoffHandler(cfg.BackoffCfg, transferLog),
-		subscribers:   make(map[uint64]*fn.EventReceiver[fn.Event]),
 	}
 
 	// If we're not lazy connecting, then we'll attempt to connect to the
@@ -1089,15 +1088,15 @@ func timeSinceLastTransferAttempt(timestamps []time.Time) time.Duration {
 	return time.Since(latestTimestamp)
 }
 
-// publishSubscriberEvent publishes an event to all subscribers.
+// publishSubscriberEvent publishes an event through the courier's event
+// publisher, if one is set.
 func (h *HashMailCourier) publishSubscriberEvent(event fn.Event) {
-	// Lock the subscriber mutex to ensure that we don't modify the
-	// subscriber map while we're iterating over it.
-	h.subscriberMtx.Lock()
-	defer h.subscriberMtx.Unlock()
+	h.publishMtx.Lock()
+	publish := h.publish
+	h.publishMtx.Unlock()
 
-	for _, sub := range h.subscribers {
-		sub.NewItemCreated.ChanIn() <- event
+	if publish != nil {
+		publish(event)
 	}
 }
 
@@ -1204,15 +1203,13 @@ func (h *HashMailCourier) ReceiveProof(ctx context.Context, recipient Recipient,
 	}, nil
 }
 
-// SetSubscribers sets the subscribers for the courier. This method is
-// thread-safe.
-func (h *HashMailCourier) SetSubscribers(
-	subscribers map[uint64]*fn.EventReceiver[fn.Event]) {
+// SetEventPublisher sets the function the courier publishes its events with.
+// This method is thread-safe.
+func (h *HashMailCourier) SetEventPublisher(publish func(fn.Event)) {
+	h.publishMtx.Lock()
+	defer h.publishMtx.Unlock()
 
-	h.subscriberMtx.Lock()
-	defer h.subscriberMtx.Unlock()
-
-	h.subscribers = subscribers
+	h.publish = publish
 }
 
 // A compile-time assertion to ensure the HashMailCourier meets the
@@ -1265,13 +1262,12 @@ type UniverseRpcCourier struct {
 	// delivery.
 	backoffHandle *BackoffHandler
 
-	// subscribers is a map of components that want to be notified on new
-	// events, keyed by their subscription ID.
-	subscribers map[uint64]*fn.EventReceiver[fn.Event]
+	// publish publishes the courier's events to the subscribers of the
+	// courier's user, if set.
+	publish func(fn.Event)
 
-	// subscriberMtx guards the subscribers map and access to the
-	// subscriptionID.
-	subscriberMtx sync.Mutex
+	// publishMtx guards publish.
+	publishMtx sync.Mutex
 }
 
 // NewUniverseRpcCourier creates a new universe RPC proof courier service
@@ -1286,7 +1282,6 @@ func NewUniverseRpcCourier(ctx context.Context, cfg *UniverseRpcCourierCfg,
 		tlsPolicy:     tlsPolicy,
 		localArchive:  localArchive,
 		backoffHandle: NewBackoffHandler(cfg.BackoffCfg, transferLog),
-		subscribers:   make(map[uint64]*fn.EventReceiver[fn.Event]),
 	}
 
 	// If we're not lazy connecting, then we'll attempt to connect to the
@@ -1904,26 +1899,24 @@ func (c *UniverseRpcCourier) ReceiveProof(ctx context.Context,
 	}, nil
 }
 
-// SetSubscribers sets the subscribers for the courier. This method is
-// thread-safe.
-func (c *UniverseRpcCourier) SetSubscribers(
-	subscribers map[uint64]*fn.EventReceiver[fn.Event]) {
+// SetEventPublisher sets the function the courier publishes its events with.
+// This method is thread-safe.
+func (c *UniverseRpcCourier) SetEventPublisher(publish func(fn.Event)) {
+	c.publishMtx.Lock()
+	defer c.publishMtx.Unlock()
 
-	c.subscriberMtx.Lock()
-	defer c.subscriberMtx.Unlock()
-
-	c.subscribers = subscribers
+	c.publish = publish
 }
 
-// publishSubscriberEvent publishes an event to all subscribers.
+// publishSubscriberEvent publishes an event through the courier's event
+// publisher, if one is set.
 func (c *UniverseRpcCourier) publishSubscriberEvent(event fn.Event) {
-	// Lock the subscriber mutex to ensure that we don't modify the
-	// subscriber map while we're iterating over it.
-	c.subscriberMtx.Lock()
-	defer c.subscriberMtx.Unlock()
+	c.publishMtx.Lock()
+	publish := c.publish
+	c.publishMtx.Unlock()
 
-	for _, sub := range c.subscribers {
-		sub.NewItemCreated.ChanIn() <- event
+	if publish != nil {
+		publish(event)
 	}
 }
 
@@ -1947,8 +1940,6 @@ type MockProofCourier struct {
 	sync.Mutex
 
 	currentProofs map[asset.SerializedKey]*AnnotatedProof
-
-	subscribers map[uint64]*fn.EventReceiver[fn.Event]
 }
 
 // NewMockProofCourier returns a new mock proof courier.
@@ -2020,16 +2011,9 @@ func (m *MockProofCourier) ReceiveProof(_ context.Context,
 	}, nil
 }
 
-// SetSubscribers sets the set of subscribers that will be notified
-// of proof courier related events.
-func (m *MockProofCourier) SetSubscribers(
-	subscribers map[uint64]*fn.EventReceiver[fn.Event]) {
-
-	m.Lock()
-	defer m.Unlock()
-
-	m.subscribers = subscribers
-}
+// SetEventPublisher sets the function the courier publishes its events with.
+// The mock courier publishes no events.
+func (m *MockProofCourier) SetEventPublisher(func(fn.Event)) {}
 
 // Close stops the courier instance.
 func (m *MockProofCourier) Close() error {
