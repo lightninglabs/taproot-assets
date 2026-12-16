@@ -829,6 +829,18 @@ func newV2ReceiverWhere(h *custodianHarness,
 	}
 }
 
+// newZeroAmountV2Receiver is newV2Receiver for an address without an amount,
+// for which the sender picks the amount of each output. Only an address of a
+// normal asset can be without one. The predicate sees each candidate address
+// before it is stored, so it clears the amount there.
+func newZeroAmountV2Receiver(h *custodianHarness) *v2Receiver {
+	return newV2ReceiverWhere(h, func(addr *address.AddrWithKeyInfo) bool {
+		addr.Amount = 0
+
+		return addr.AssetType() == asset.Normal
+	})
+}
+
 // newTransfer is newTransferOf for the address's asset and amount.
 func (r *v2Receiver) newTransfer(height uint32) (*proof.SendFragment,
 	*proof.AnnotatedProof) {
@@ -887,6 +899,8 @@ func (r *v2Receiver) newTransferOf(height uint32, genesis *asset.Genesis,
 				DerivationMethod: derivationMethod,
 			},
 		},
+		TaprootAssetRoot: mockProof.AssetSnapshot.ScriptRoot.
+			TapscriptRoot(nil),
 	}
 
 	return fragment, mockProof
@@ -1078,6 +1092,7 @@ func (r *v2Receiver) newUndisclosedTransfer(
 				DerivationMethod: derivationMethod,
 			},
 		},
+		TaprootAssetRoot: tc.TapscriptRoot(nil),
 	}
 
 	return fragment, mockProof
@@ -2055,4 +2070,163 @@ func testV2ProofGroupMismatch(t *testing.T, otherFirst bool) {
 	})
 
 	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
+}
+
+// TestV2FragmentRootMismatch tests that the custodian creates neither an event
+// nor a managed UTXO for a send fragment whose Taproot Asset root doesn't
+// produce the script of its anchor output, and that a fragment for the same
+// output with the right root then completes the receive.
+func TestV2FragmentRootMismatch(t *testing.T) {
+	t.Parallel()
+
+	ctxb := context.Background()
+	h := newHarness(t, nil)
+	r := newV2Receiver(h)
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	subscriber := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	err := h.c.RegisterSubscriber(subscriber, false, time.Time{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, h.c.RemoveSubscriber(subscriber))
+	})
+
+	fragment, _ := r.newTransfer(100)
+	forged := *fragment
+	forged.TaprootAssetRoot = test.RandHash()
+	r.sendFragment(&forged)
+
+	require.Eventually(t, func() bool {
+		select {
+		case item := <-subscriber.NewItemCreated.ChanOut():
+			event, ok := item.(*tapcustody.AssetReceiveEvent)
+
+			return ok && event.Error != nil &&
+				event.OutPoint == fragment.OutPoint
+
+		default:
+			return false
+		}
+	}, eventTimeout, testPollInterval)
+
+	h.assertEventsPresent(0, address.StatusTransactionConfirmed)
+	_, err = h.assetDB.FetchManagedUTXO(ctxb, fragment.OutPoint)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	r.sendFragment(fragment)
+	h.assertEventsPresent(1, address.StatusCompleted)
+
+	utxo, err := h.assetDB.FetchManagedUTXO(ctxb, fragment.OutPoint)
+	require.NoError(t, err)
+	require.Equal(t, fragment.TaprootAssetRoot[:], utxo.TaprootAssetRoot)
+}
+
+// TestV2ForgedFragmentAmount tests that a forged send fragment that names
+// another amount for the output of a transfer to an address without an amount
+// neither changes the amount of the output nor keeps the receive from
+// completing, whether it arrives before or after the sender's fragment.
+func TestV2ForgedFragmentAmount(t *testing.T) {
+	t.Parallel()
+
+	for _, forgedFirst := range []bool{false, true} {
+		name := fmt.Sprintf("forged_first=%v", forgedFirst)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			testV2ForgedFragmentAmount(t, forgedFirst)
+		})
+	}
+}
+
+// testV2ForgedFragmentAmount runs TestV2ForgedFragmentAmount with the forged
+// fragment arriving in the given order. Both fragments are stored before the
+// custodian subscribes, so they arrive in a single batch, in the order they
+// were stored.
+func testV2ForgedFragmentAmount(t *testing.T, forgedFirst bool) {
+	h := newHarness(t, nil)
+	r := newZeroAmountV2Receiver(h)
+
+	const amount = 100
+	fragment, _ := r.newTransferOf(100, r.genesis, amount)
+	output := fragment.Outputs[r.genesis.ID()]
+
+	forged := *fragment
+	forged.Outputs = map[asset.ID]proof.SendOutput{
+		r.genesis.ID(): {
+			Amount:           amount - 1,
+			DerivationMethod: output.DerivationMethod,
+		},
+	}
+
+	if forgedFirst {
+		r.storeFragment(&forged)
+		r.storeFragment(fragment)
+	} else {
+		r.storeFragment(fragment)
+		r.storeFragment(&forged)
+	}
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	events := h.assertEventsPresent(1, address.StatusCompleted)
+	require.Len(t, events[0].Outputs, 1)
+	require.EqualValues(
+		t, amount, events[0].Outputs[r.genesis.ID()].Amount,
+	)
+}
+
+// TestV2ForgedFragmentExtraOutput tests that a forged send fragment that
+// arrives first and names, besides the output of a transfer to a group
+// address, an output for an asset the transfer doesn't hold, doesn't keep the
+// receive from completing with the transfer's output alone.
+func TestV2ForgedFragmentExtraOutput(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	r := newV2ReceiverWhere(h, func(addr *address.AddrWithKeyInfo) bool {
+		return addr.GroupKey != nil && addr.Amount > 1
+	})
+
+	fragment, _ := r.newTransfer(100)
+	output := fragment.Outputs[r.genesis.ID()]
+
+	// The forged fragment splits the address's amount between the asset
+	// of the transfer and another one.
+	forged := *fragment
+	forged.Outputs = map[asset.ID]proof.SendOutput{
+		r.genesis.ID(): {
+			Amount:           output.Amount - 1,
+			DerivationMethod: output.DerivationMethod,
+		},
+		asset.RandID(t): {
+			Amount:           1,
+			DerivationMethod: output.DerivationMethod,
+		},
+	}
+
+	// Both fragments are stored before the custodian subscribes, so they
+	// arrive in a single batch, in the order they were stored.
+	r.storeFragment(&forged)
+	r.storeFragment(fragment)
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	events := h.assertEventsPresent(1, address.StatusCompleted)
+	require.Len(t, events[0].Outputs, 1)
+	require.Equal(
+		t, output.Amount, events[0].Outputs[r.genesis.ID()].Amount,
+	)
 }

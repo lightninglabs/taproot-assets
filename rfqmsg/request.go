@@ -110,7 +110,8 @@ const (
 )
 
 // validateRateLimit checks that an optional rate limit has a strictly
-// positive coefficient. Shared by BuyRequest and SellRequest.
+// positive coefficient and a scale no greater than MaxRateScale. Shared by
+// BuyRequest and SellRequest.
 func validateRateLimit(
 	limit fn.Option[rfqmath.BigIntFixedPoint]) error {
 
@@ -122,6 +123,14 @@ func validateRateLimit(
 				return fmt.Errorf("asset rate limit " +
 					"coefficient must be positive")
 			}
+
+			err := validateRateScale(
+				NewTlvFixedPointFromBigInt(fp),
+			)
+			if err != nil {
+				return fmt.Errorf("asset rate limit: %w", err)
+			}
+
 			return nil
 		},
 	)

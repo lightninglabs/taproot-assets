@@ -1,6 +1,7 @@
 package address
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/taproot-assets/asset"
 	"github.com/lightninglabs/taproot-assets/commitment"
@@ -301,6 +303,40 @@ func NewTransferFromFragment(addr *AddrWithKeyInfo, block *wire.MsgBlock,
 			len(walletTx.TxOut))
 	}
 
+	// The sender anchors the assets under the internal key and tapscript
+	// sibling of the address, so the root of the fragment must produce
+	// the script of the output it names.
+	_, siblingHash, err := commitment.MaybeEncodeTapscriptPreimage(
+		addr.TapscriptSibling,
+	)
+	if err != nil {
+		return empty, fmt.Errorf("error encoding tapscript sibling: %w",
+			err)
+	}
+
+	merkleRoot := fragment.TaprootAssetRoot
+	if siblingHash != nil {
+		merkleRoot = asset.TapBranchHash(
+			fragment.TaprootAssetRoot, *siblingHash,
+		)
+	}
+
+	outputKey := txscript.ComputeTaprootOutputKey(
+		&addr.InternalKey, merkleRoot[:],
+	)
+	pkScript, err := txscript.PayToTaprootScript(outputKey)
+	if err != nil {
+		return empty, fmt.Errorf("error creating output script: %w",
+			err)
+	}
+
+	txOut := walletTx.TxOut[fragment.OutPoint.Index]
+	if !bytes.Equal(txOut.PkScript, pkScript) {
+		return empty, fmt.Errorf("taproot asset root %x doesn't "+
+			"match output %v", fragment.TaprootAssetRoot[:],
+			fragment.OutPoint)
+	}
+
 	return IncomingTransfer{
 		Addr:              addr,
 		Tx:                walletTx,
@@ -319,9 +355,16 @@ type EventStorage interface {
 	// GetOrCreateEvent creates a new address event for the given status,
 	// address and transaction. If an event for that address and transaction
 	// already exists, then the status and transaction information is
-	// updated instead.
+	// updated instead, and its outputs are left unchanged.
 	GetOrCreateEvent(ctx context.Context, status Status,
 		transfer IncomingTransfer) (*Event, error)
+
+	// SetEventOutputs replaces the outputs of the address event of the
+	// given address and outpoint with the given outputs, and returns the
+	// updated event.
+	SetEventOutputs(ctx context.Context, addr *AddrWithKeyInfo,
+		outpoint wire.OutPoint,
+		outputs map[asset.ID]AssetOutput) (*Event, error)
 
 	// QueryAddrEvents returns a list of event that match the given query
 	// parameters.

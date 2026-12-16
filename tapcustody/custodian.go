@@ -581,7 +581,7 @@ func (c *Custodian) mainEventLoop() error {
 		// synchronously by checkProofAvailable above.
 		c.Goroutine(func() error {
 			return c.receiveProofs(
-				event.Addr.Tap, event.Outpoint, event.Outputs,
+				event.Addr, event.Outpoint, event.Outputs,
 				event.ConfirmationHeight,
 			)
 		}, func(err error) {
@@ -825,7 +825,7 @@ func (c *Custodian) inspectWalletTx(walletTx *lndclient.Transaction) error {
 				)
 				c.Goroutine(func() error {
 					return c.receiveProofs(
-						tapAddr, op,
+						event.Addr, op,
 						event.Outputs,
 						event.ConfirmationHeight,
 					)
@@ -879,7 +879,7 @@ func (c *Custodian) inspectWalletTx(walletTx *lndclient.Transaction) error {
 		// proof into our local DB.
 		c.Goroutine(func() error {
 			return c.receiveProofs(
-				addr, op, event.Outputs,
+				event.Addr, op, event.Outputs,
 				event.ConfirmationHeight,
 			)
 		}, func(err error) {
@@ -899,9 +899,11 @@ func (c *Custodian) inspectWalletTx(walletTx *lndclient.Transaction) error {
 
 // receiveProofs attempts to receive proofs for all outputs of the given
 // address and outpoint via the proof courier service. It fetches the proof of
-// each output before it imports any of them.
-func (c *Custodian) receiveProofs(addr *address.Tap, op wire.OutPoint,
-	outputs map[asset.ID]address.AssetOutput, confHeight uint32) error {
+// each output before it imports any of them. For a V2 address, the outputs
+// become those of the event only once their proofs were checked against them.
+func (c *Custodian) receiveProofs(addr *address.AddrWithKeyInfo,
+	op wire.OutPoint, outputs map[asset.ID]address.AssetOutput,
+	confHeight uint32) error {
 
 	// A courier may still be delivering its receipt to the sender after it
 	// returned a proof, so the context outlives the imports.
@@ -911,7 +913,7 @@ func (c *Custodian) receiveProofs(addr *address.Tap, op wire.OutPoint,
 	proofs := make([]*proof.AnnotatedProof, 0, len(outputs))
 	for assetID, output := range outputs {
 		addrProof, err := c.fetchProof(
-			ctx, addr, op, assetID, output.ScriptKey,
+			ctx, addr.Tap, op, assetID, output.ScriptKey,
 		)
 		if err != nil {
 			return fmt.Errorf("unable to receive proof for output "+
@@ -929,9 +931,16 @@ func (c *Custodian) receiveProofs(addr *address.Tap, op wire.OutPoint,
 	}
 
 	// The output key of a V0 or V1 address already pins the content of the
-	// output it detects. A V2 output is only announced by the sender.
+	// output it detects. A V2 output is only announced by the sender, in a
+	// send fragment that anyone can post. So the outputs of a V2 event are
+	// only set from a fragment whose outputs match their proofs.
 	if addr.Version >= address.V2 {
-		err := verifyReceiveOutput(addr, op, proofs)
+		err := checkProofOutputs(addr, outputs, proofs)
+		if err != nil {
+			return err
+		}
+
+		err = verifyReceiveOutput(addr.Tap, op, proofs)
 		if err != nil {
 			return err
 		}
@@ -944,6 +953,20 @@ func (c *Custodian) receiveProofs(addr *address.Tap, op wire.OutPoint,
 	// valid proof for, which we could never spend.
 	if err := c.verifyReceiveProofs(proofs); err != nil {
 		return err
+	}
+
+	// Only now that the proofs are known to be valid do the outputs of
+	// the fragment become those of the V2 event.
+	if addr.Version >= address.V2 {
+		ctxt, cancel := c.CtxBlocking()
+		_, err := c.cfg.AddrBook.SetEventOutputs(
+			ctxt, addr, op, outputs,
+		)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("unable to set event outputs: %w",
+				err)
+		}
 	}
 
 	for _, addrProof := range proofs {
@@ -1069,6 +1092,41 @@ func (c *Custodian) importProof(addrProof *proof.AnnotatedProof) error {
 	// handling the proof like we would with any other newly received
 	// proof.
 	c.proofSubscription.NewItemCreated.ChanIn() <- addrProof.Blob
+
+	return nil
+}
+
+// checkProofOutputs returns an error if the asset of a proof doesn't match the
+// address, or isn't one of the given outputs, or if its amount differs from
+// that of its output.
+func checkProofOutputs(addr *address.AddrWithKeyInfo,
+	outputs map[asset.ID]address.AssetOutput,
+	proofs []*proof.AnnotatedProof) error {
+
+	for _, addrProof := range proofs {
+		tip, err := addrProof.Blob.AsSingleProof()
+		if err != nil {
+			return fmt.Errorf("unable to decode proof: %w", err)
+		}
+
+		assetID := tip.Asset.ID()
+		if !AddrMatchesAsset(addr, &tip.Asset) {
+			return fmt.Errorf("received asset %s doesn't match "+
+				"address", assetID)
+		}
+
+		output, ok := outputs[assetID]
+		if !ok {
+			return fmt.Errorf("received asset %s has no output",
+				assetID)
+		}
+
+		if tip.Asset.Amount != output.Amount {
+			return fmt.Errorf("received amount %d of asset %s "+
+				"doesn't match output amount %d",
+				tip.Asset.Amount, assetID, output.Amount)
+		}
+	}
 
 	return nil
 }
@@ -1634,7 +1692,7 @@ msgLoop:
 		))
 		c.Goroutine(func() error {
 			err := c.receiveProofs(
-				tapAddr.Tap, fragment.OutPoint, outputs,
+				tapAddr, fragment.OutPoint, outputs,
 				fragment.BlockHeight,
 			)
 			if err != nil {
@@ -1963,6 +2021,36 @@ func (c *Custodian) mapProofToEvent(p proof.Blob) error {
 
 	// Check if any of our in-flight events match the last proof's state.
 	for _, event := range c.events {
+		// The outputs of a V2 event are set once the proofs of a send
+		// fragment were checked against them, which the cached event
+		// may predate. So we match the proof against the event as the
+		// database holds it.
+		if event.Addr.UsesSendManifests() &&
+			event.Outpoint == lastProof.OutPoint() {
+
+			ctxt, cancel := c.WithCtxQuit()
+			dbEvent, err := c.cfg.AddrBook.QueryEvent(
+				ctxt, event.Addr, event.Outpoint,
+			)
+			cancel()
+			if err != nil {
+				c.publishSubscriberStatusEvent(
+					NewAssetReceiveErrorEvent(
+						err, *event.Addr.Tap,
+						event.Outpoint,
+						event.ConfirmationHeight,
+						event.Status,
+					),
+				)
+
+				return fmt.Errorf("error querying event: %w",
+					err)
+			}
+
+			event = dbEvent
+			c.events[event.Outpoint] = event
+		}
+
 		matches := EventMatchesProof(event, lastProof)
 		if !matches {
 			log.Debugf("Proof with op %s doesn't match event with "+

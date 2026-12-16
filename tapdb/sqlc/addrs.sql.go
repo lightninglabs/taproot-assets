@@ -11,6 +11,16 @@ import (
 	"time"
 )
 
+const DeleteAddrEventOutputs = `-- name: DeleteAddrEventOutputs :exec
+DELETE FROM addr_event_outputs
+WHERE addr_event_id = $1
+`
+
+func (q *Queries) DeleteAddrEventOutputs(ctx context.Context, addrEventID int64) error {
+	_, err := q.db.ExecContext(ctx, DeleteAddrEventOutputs, addrEventID)
+	return err
+}
+
 const DeleteAddrEventProofsByAnchorTx = `-- name: DeleteAddrEventProofsByAnchorTx :execrows
 DELETE FROM addr_event_proofs
 WHERE addr_event_id IN (
