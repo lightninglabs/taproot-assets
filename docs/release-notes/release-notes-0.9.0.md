@@ -289,6 +289,11 @@
   adds the asset ID to universe leaf keys, and a `tree_version` field to
   the universe `Info`, `AssetLeafKeys` and `SyncDelta` RPCs.
 
+- PSBTs and virtual PSBTs passed to RPCs are parsed strictly, following
+  btcd's psbt package: bytes after the packet are refused, and the
+  base64 `signed_group_virtual_psbts` of `SealBatch` may not contain line
+  breaks.
+
 ## Config Changes
 
 - [PR#2277](https://github.com/lightninglabs/taproot-assets/pull/2277)
@@ -310,6 +315,8 @@
   most recent pending or frozen minting batch.
 
 # Tooling and Documentation
+
+- tapd builds against `lnd` v0.22 and `btcd` v0.28, with Go 1.27.5.
 
 - [PR#2354](https://github.com/lightninglabs/taproot-assets/pull/2354)
   rewrites the portfolio pilot guide as a user guide with a safety
