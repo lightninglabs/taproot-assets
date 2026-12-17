@@ -17,7 +17,7 @@ require (
 	github.com/btcsuite/btcd/wire/v2 v2.0.2
 	github.com/btcsuite/btclog v1.0.0
 	github.com/btcsuite/btclog/v2 v2.0.1-0.20250728225537-6090e87c6c5b
-	github.com/btcsuite/btcwallet v0.19.1-rc1
+	github.com/btcsuite/btcwallet v0.19.1
 	github.com/btcsuite/btcwallet/wallet/txsizes v1.4.0
 	github.com/btcsuite/btcwallet/wtxmgr v1.7.0
 	github.com/caddyserver/certmagic v0.17.2
@@ -38,7 +38,7 @@ require (
 	github.com/lightninglabs/lndclient v0.22.0-0
 	github.com/lightninglabs/neutrino/cache v1.1.4
 	github.com/lightninglabs/taproot-assets/taprpc v1.1.0
-	github.com/lightningnetwork/lnd v0.22.0-beta.internal.rc1
+	github.com/lightningnetwork/lnd v0.22.0-beta.internal.rc2
 	github.com/lightningnetwork/lnd/cert v1.3.0
 	github.com/lightningnetwork/lnd/clock v1.2.0
 	github.com/lightningnetwork/lnd/fn/v2 v2.0.10
@@ -50,11 +50,11 @@ require (
 	github.com/prometheus/client_golang v1.23.2
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli v1.22.16
-	golang.org/x/crypto v0.57.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/exp v0.0.0-20250811191247-51f88131bc50
-	golang.org/x/net v0.60.0
-	golang.org/x/sync v0.23.0
-	golang.org/x/term v0.46.0
+	golang.org/x/net v0.65.0
+	golang.org/x/sync v0.25.0
+	golang.org/x/term v0.49.0
 	golang.org/x/time v0.16.0
 	google.golang.org/grpc v1.83.2
 	google.golang.org/protobuf v1.36.11
@@ -139,9 +139,9 @@ require (
 	github.com/lightningnetwork/lightning-onion v1.4.1 // indirect
 	github.com/lightningnetwork/lnd/actor v0.0.9 // indirect
 	github.com/lightningnetwork/lnd/healthcheck v1.3.0 // indirect
-	github.com/lightningnetwork/lnd/kvdb v1.7.1 // indirect
+	github.com/lightningnetwork/lnd/kvdb v1.7.4 // indirect
 	github.com/lightningnetwork/lnd/queue v1.3.0 // indirect
-	github.com/lightningnetwork/lnd/sqldb v1.1.1 // indirect
+	github.com/lightningnetwork/lnd/sqldb v1.1.3 // indirect
 	github.com/lightningnetwork/lnd/sqldb/v2 v2.0.0-20260504151100-6fd5b7bb27d7 // indirect
 	github.com/ltcsuite/ltcd v0.0.0-20190101042124-f37f8bf35796 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
@@ -203,10 +203,10 @@ require (
 	go.uber.org/zap v1.23.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/mod v0.41.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
-	golang.org/x/text v0.42.0 // indirect
-	golang.org/x/tools v0.49.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+	golang.org/x/tools v0.53.0 // indirect
 	google.golang.org/genproto v0.0.0-20250603155806-513f23925822 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
@@ -234,8 +234,10 @@ replace github.com/prometheus/common => github.com/prometheus/common v0.66.1
 replace github.com/lightninglabs/taproot-assets/taprpc => ./taprpc
 
 // These replacements point at the repositories of lnd's internal release
-// candidate v0.22.0-beta.internal.rc1 and of the btcd and lightning-onion
-// versions it needs. They must be removed for the public v0.22.0-beta.rc1.
+// candidate v0.22.0-beta.internal.rc2 and of the btcd and lightning-onion
+// versions it needs. rc2 requires lnd/kvdb v1.7.4, which isn't tagged in
+// either lnd repository, so lnd/kvdb points at its source in rc2's
+// commit. They must be removed for the public v0.22.0-beta.rc1.
 replace (
 	github.com/btcsuite/btcd => github.com/lightninglabs/btcd-release-test v0.28.0-rc1
 	github.com/btcsuite/btcd/btcutil/v2 => github.com/lightninglabs/btcd-release-test/btcutil/v2 v2.0.3
@@ -244,5 +246,6 @@ replace (
 	github.com/btcsuite/btcd/txscript/v2 => github.com/lightninglabs/btcd-release-test/txscript/v2 v2.0.2
 	github.com/btcsuite/btcd/v2transport => github.com/lightninglabs/btcd-release-test/v2transport v1.1.1
 	github.com/lightningnetwork/lightning-onion => github.com/lightninglabs/lightning-onion-release-test v1.4.1
-	github.com/lightningnetwork/lnd => github.com/lightninglabs/lnd-release-test v0.22.0-beta.internal.rc1
+	github.com/lightningnetwork/lnd => github.com/lightninglabs/lnd-release-test v0.22.0-beta.internal.rc2
+	github.com/lightningnetwork/lnd/kvdb => github.com/lightninglabs/lnd-release-test/kvdb v1.7.2-0.20261217023321-64531f684608
 )
