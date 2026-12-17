@@ -8,14 +8,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lightninglabs/taproot-assets/mssmt"
 	"github.com/stretchr/testify/require"
 )
 
 // mockFederationDB is a minimal in-memory FederationDB carrying just
-// enough state for the envoy's delta sync path: per-server cursors.
+// enough state for the envoy's delta sync path: per-server cursors, and
+// the sync configs the envoy reads when it syncs on its own.
 type mockFederationDB struct {
 	mu      sync.Mutex
 	cursors map[string]uint64
+
+	globalConfigs []*FedGlobalSyncConfig
+	uniConfigs    []*FedUniSyncConfig
 }
 
 func newMockFederationDB() *mockFederationDB {
@@ -95,7 +100,9 @@ func (m *mockFederationDB) QueryFederationSyncConfigs(
 	_ context.Context) ([]*FedGlobalSyncConfig, []*FedUniSyncConfig,
 	error) {
 
-	return nil, nil, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.globalConfigs, m.uniConfigs, nil
 }
 
 func (m *mockFederationDB) UpsertFederationSyncConfig(_ context.Context,
@@ -156,16 +163,24 @@ func newDeltaEnvoy(fedDB FederationDB, remoteFn func() DiffEngine,
 	return envoy, local
 }
 
+// seedIDs returns the issuance and transfer universes seedRemote
+// populates.
+func seedIDs() (Identifier, Identifier) {
+	issuanceID := Identifier{ProofType: ProofTypeIssuance}
+	issuanceID.AssetID[0] = 1
+	transferID := Identifier{ProofType: ProofTypeTransfer}
+	transferID.AssetID[0] = 2
+
+	return issuanceID, transferID
+}
+
 // seedRemote populates a remote universe set with a couple of
 // universes.
 func seedRemote(t *testing.T) *memUniverseSet {
 	t.Helper()
 
 	remote := newMemUniverseSet()
-	issuanceID := Identifier{ProofType: ProofTypeIssuance}
-	issuanceID.AssetID[0] = 1
-	transferID := Identifier{ProofType: ProofTypeTransfer}
-	transferID.AssetID[0] = 2
+	issuanceID, transferID := seedIDs()
 
 	for i := 0; i < 3; i++ {
 		require.NoError(t, remote.insert(
@@ -449,4 +464,242 @@ func TestEnvoyDeltaSyncAudit(t *testing.T) {
 	require.Greater(t, counting.deltaCalls.Load(), deltaCalls)
 
 	require.NoError(t, envoy.Stop())
+}
+
+// requireSyncedOnly asserts that every synced universe converged on the
+// remote one, and that no skipped universe exists locally.
+func requireSyncedOnly(t *testing.T, local, remote *memUniverseSet,
+	synced, skipped []Identifier) {
+
+	t.Helper()
+
+	ctx := context.Background()
+	for _, id := range synced {
+		localRoot, err := local.RootNode(ctx, id)
+		require.NoError(t, err)
+		remoteRoot, err := remote.RootNode(ctx, id)
+		require.NoError(t, err)
+		require.True(
+			t, mssmt.IsEqualNode(localRoot.Node, remoteRoot.Node),
+			"universe %v diverged", id.String(),
+		)
+	}
+
+	for _, id := range skipped {
+		_, err := local.RootNode(ctx, id)
+		require.ErrorIs(t, err, ErrNoUniverseRoot)
+	}
+}
+
+// TestEnvoyDeltaSyncNeedsGlobalInsert tests that the envoy takes the
+// delta path only when a global sync config allows insert, the same
+// condition under which enumeration sync targets every universe of the
+// remote. A delta page carries every leaf the remote exports, so a node
+// that inserts only into configured universes keeps enumerating just
+// those, and its cursor stays put.
+func TestEnvoyDeltaSyncNeedsGlobalInsert(t *testing.T) {
+	t.Parallel()
+
+	issuanceID, transferID := seedIDs()
+
+	globalCfgs := func(insert bool,
+		proofTypes ...ProofType) SyncConfigs {
+
+		var cfgs SyncConfigs
+		for _, proofType := range proofTypes {
+			cfgs.GlobalSyncConfigs = append(
+				cfgs.GlobalSyncConfigs, &FedGlobalSyncConfig{
+					ProofType:       proofType,
+					AllowSyncInsert: insert,
+					AllowSyncExport: true,
+				},
+			)
+		}
+
+		return cfgs
+	}
+
+	testCases := []struct {
+		name      string
+		cfg       SyncConfigs
+		wantDelta bool
+		synced    []Identifier
+		skipped   []Identifier
+	}{
+		{
+			name:    "no configs",
+			skipped: []Identifier{issuanceID, transferID},
+		},
+		{
+			name: "universe insert only",
+			cfg: SyncConfigs{
+				UniSyncConfigs: []*FedUniSyncConfig{{
+					UniverseID:      issuanceID,
+					AllowSyncInsert: true,
+				}},
+			},
+			synced:  []Identifier{issuanceID},
+			skipped: []Identifier{transferID},
+		},
+		{
+			name: "global export only",
+			cfg: globalCfgs(
+				false, ProofTypeIssuance, ProofTypeTransfer,
+			),
+			skipped: []Identifier{issuanceID, transferID},
+		},
+		{
+			name:      "global issuance insert",
+			cfg:       globalCfgs(true, ProofTypeIssuance),
+			wantDelta: true,
+			synced:    []Identifier{issuanceID},
+			skipped:   []Identifier{transferID},
+		},
+		{
+			name:      "global transfer insert",
+			cfg:       globalCfgs(true, ProofTypeTransfer),
+			wantDelta: true,
+			synced:    []Identifier{transferID},
+			skipped:   []Identifier{issuanceID},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			remote := seedRemote(t)
+			counting := &countingDeltaSet{memUniverseSet: remote}
+			fedDB := newMockFederationDB()
+
+			envoy, local := newDeltaEnvoy(
+				fedDB, func() DiffEngine { return counting },
+				false,
+			)
+			addr := NewServerAddrFromStr("delta-peer:10029")
+
+			err := envoy.syncServerState(ctx, addr, tc.cfg)
+			require.NoError(t, err)
+
+			cursor, err := fedDB.FetchSyncCursor(ctx, addr)
+			require.NoError(t, err)
+
+			if tc.wantDelta {
+				require.Positive(t, counting.deltaCalls.Load())
+				require.Equal(t, remote.maxSeq(), cursor)
+			} else {
+				require.Zero(t, counting.deltaCalls.Load())
+				require.Zero(t, cursor)
+			}
+
+			requireSyncedOnly(
+				t, local, remote, tc.synced, tc.skipped,
+			)
+
+			require.NoError(t, envoy.Stop())
+		})
+	}
+}
+
+// TestEnvoyStartDeltaNeedsGlobalInsert tests that the syncs the envoy
+// runs with the sync configs it stores, against its static members on
+// start up and against a server as it is added, take the delta path
+// only when a global sync config allows insert.
+func TestEnvoyStartDeltaNeedsGlobalInsert(t *testing.T) {
+	t.Parallel()
+
+	issuanceID, transferID := seedIDs()
+
+	testCases := []struct {
+		name          string
+		globalConfigs []*FedGlobalSyncConfig
+		uniConfigs    []*FedUniSyncConfig
+		wantDelta     bool
+		synced        []Identifier
+		skipped       []Identifier
+	}{
+		{
+			name: "universe insert only",
+			uniConfigs: []*FedUniSyncConfig{{
+				UniverseID:      issuanceID,
+				AllowSyncInsert: true,
+			}},
+			synced:  []Identifier{issuanceID},
+			skipped: []Identifier{transferID},
+		},
+		{
+			name:          "global insert",
+			globalConfigs: allowAllConfigs().GlobalSyncConfigs,
+			wantDelta:     true,
+			synced:        []Identifier{issuanceID, transferID},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			remote := seedRemote(t)
+			counting := &countingDeltaSet{memUniverseSet: remote}
+			fedDB := newMockFederationDB()
+			fedDB.globalConfigs = tc.globalConfigs
+			fedDB.uniConfigs = tc.uniConfigs
+
+			envoy, local := newDeltaEnvoy(
+				fedDB, func() DiffEngine { return counting },
+				false,
+			)
+			addr := NewServerAddrFromStr("static-peer:10029")
+			envoy.cfg.StaticFederationMembers = []string{
+				addr.HostStr(),
+			}
+			envoy.cfg.ServerChecker = func(ServerAddr) error {
+				return nil
+			}
+			envoy.cfg.SyncInterval = time.Hour
+
+			requirePath := func(deltaCallsBefore int32) {
+				t.Helper()
+
+				deltaCalls := counting.deltaCalls.Load()
+				cursor, err := fedDB.FetchSyncCursor(ctx, addr)
+				require.NoError(t, err)
+
+				if tc.wantDelta {
+					require.Greater(
+						t, deltaCalls, deltaCallsBefore,
+					)
+					require.Equal(
+						t, remote.maxSeq(), cursor,
+					)
+				} else {
+					require.Zero(t, deltaCalls)
+					require.Zero(t, cursor)
+				}
+
+				requireSyncedOnly(
+					t, local, remote, tc.synced,
+					tc.skipped,
+				)
+			}
+
+			// Start syncs with the static members before it
+			// returns.
+			require.NoError(t, envoy.Start())
+			requirePath(0)
+
+			// Adding a server syncs with it right away.
+			require.NoError(t, remote.insert(
+				issuanceID, randomTestLeafKey(t),
+				randomTestLeaf(t),
+			))
+			before := counting.deltaCalls.Load()
+			require.NoError(t, envoy.AddServer(addr))
+			requirePath(before)
+
+			require.NoError(t, envoy.Stop())
+		})
+	}
 }

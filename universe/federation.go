@@ -254,10 +254,11 @@ func (f *FederationEnvoy) markEnumSync(host string) {
 // syncServerState attempts to sync Universe state with the target server.
 // If the sync is successful (even if no diff is generated), then a new sync
 // event will be logged. Cursor-based delta sync is attempted first when
-// available; full enumeration sync remains the fallback for servers that
-// don't support it (and the always-correct path on any delta failure), as
-// well as the periodic audit that bounds any divergence the delta path
-// cannot see.
+// available and global insert is enabled; full enumeration sync remains
+// the path for servers that don't support it and for nodes that insert
+// only configured universes (and the always-correct path on any delta
+// failure), as well as the periodic audit that bounds any divergence the
+// delta path cannot see.
 func (f *FederationEnvoy) syncServerState(ctx context.Context,
 	addr ServerAddr, syncConfigs SyncConfigs) error {
 
@@ -271,8 +272,16 @@ func (f *FederationEnvoy) syncServerState(ctx context.Context,
 
 	var pendingReset fn.Option[uint64]
 
+	// A delta page carries every leaf the server exports, and the
+	// leaves of universes we don't insert are only dropped once
+	// received. That pays off only with global insert enabled, the
+	// case in which enumeration sync also targets every universe of
+	// the server. Otherwise enumeration fetches just the roots of the
+	// configured universes, which costs far less.
 	deltaSyncer, canDelta := f.cfg.UniverseSyncer.(DeltaSyncer)
-	if canDelta && !f.cfg.DisableDeltaSync && !auditDue {
+	if canDelta && !f.cfg.DisableDeltaSync && !auditDue &&
+		syncConfigs.IsGlobalSyncInsertEnabled() {
+
 		done, diffSize, reset, err := f.tryDeltaSync(
 			ctx, deltaSyncer, addr, syncConfigs,
 		)
@@ -1207,6 +1216,17 @@ type SyncConfigs struct {
 
 	// UniSyncConfigs are the universe specific configs.
 	UniSyncConfigs []*FedUniSyncConfig
+}
+
+// IsGlobalSyncInsertEnabled returns true if a global config allows insert
+// for any proof type, in which case a full sync targets every universe of
+// the remote rather than only the universes with specific configs.
+func (s *SyncConfigs) IsGlobalSyncInsertEnabled() bool {
+	return fn.Any(
+		s.GlobalSyncConfigs, func(cfg *FedGlobalSyncConfig) bool {
+			return cfg.AllowSyncInsert
+		},
+	)
 }
 
 // IsSyncInsertEnabled returns true if the given universe is configured to allow

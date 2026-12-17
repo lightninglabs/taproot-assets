@@ -159,12 +159,7 @@ func (s *SimpleSyncer) executeSync(ctx context.Context, diffEngine DiffEngine,
 
 	// Examine config to ascertain whether global insertion for either proof
 	// type is allowed.
-	globalInsertEnabled := fn.Any(
-		syncConfigs.GlobalSyncConfigs,
-		func(config *FedGlobalSyncConfig) bool {
-			return config.AllowSyncInsert
-		},
-	)
+	globalInsertEnabled := syncConfigs.IsGlobalSyncInsertEnabled()
 
 	// Define a custom filter function that will be used to filter for
 	// Universes that we want to sync. This filter makes use of the
