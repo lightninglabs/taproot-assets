@@ -98,6 +98,11 @@ type SimpleSyncer struct {
 
 	// eventDistributor is used to distribute sync events to subscribers.
 	eventDistributor *fn.EventDistributor[fn.Event]
+
+	// deltaRetainedBytes is the retention budget of a delta sync run,
+	// maxDeltaRetainedBytes unless a test shrinks it to reach the
+	// budget with a few leaves.
+	deltaRetainedBytes int
 }
 
 // NewSimpleSyncer creates a new SimpleSyncer instance. Any
@@ -108,8 +113,9 @@ func NewSimpleSyncer(cfg SimpleSyncCfg) *SimpleSyncer {
 		cfg.SyncRootConcurrency = 1
 	}
 	return &SimpleSyncer{
-		cfg:              cfg,
-		eventDistributor: fn.NewEventDistributor[fn.Event](),
+		cfg:                cfg,
+		eventDistributor:   fn.NewEventDistributor[fn.Event](),
+		deltaRetainedBytes: maxDeltaRetainedBytes,
 	}
 }
 

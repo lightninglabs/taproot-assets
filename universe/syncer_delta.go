@@ -297,7 +297,7 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 		// hold more leaves in memory. The page just applied is
 		// fully verified and inserted, so the cursor may advance
 		// past it and the next run picks up the remainder.
-		if retained >= maxDeltaRetainedBytes {
+		if retained >= s.deltaRetainedBytes {
 			log.Infof("Delta sync retention budget spent "+
 				"(%d bytes) after %d pages, ending run at "+
 				"cursor=%d", retained, pages+1, cursor)
