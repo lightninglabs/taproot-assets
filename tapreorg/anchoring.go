@@ -96,7 +96,9 @@ type TriggerOutPoint struct {
 	// HeightHint is the earliest height at which the outpoint
 	// could have been spent, or zero when the site does not know
 	// it, in which case the watcher hints from the anchoring's
-	// registration height.
+	// registration height. The watcher lowers either by the
+	// deepest re-org the anchoring's threshold admits, so the
+	// chain tip before the outpoint's spend was broadcast serves.
 	HeightHint uint32
 }
 
