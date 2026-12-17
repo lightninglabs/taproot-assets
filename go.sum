@@ -1068,8 +1068,8 @@ github.com/lightninglabs/lightning-onion-release-test v1.4.1 h1:NGfCY0fV+N/AZS98
 github.com/lightninglabs/lightning-onion-release-test v1.4.1/go.mod h1:YDPkvVTVQ6FBBE6Yj93tDd7zA3iTSrryi9xq46i7bKE=
 github.com/lightninglabs/lnd-release-test v0.22.0-beta.internal.rc1 h1:VikVRkBKtgtFYtExqLY2EHavyiAtDNdUBG0cx6+TRoE=
 github.com/lightninglabs/lnd-release-test v0.22.0-beta.internal.rc1/go.mod h1:d9voAaTPKgELN/e3JHXsF307T6kHz5AjIMBfJNpuqCY=
-github.com/lightninglabs/lndclient v1.0.1-0.20260701212139-09c54915cfba h1:PbtOHmA9P41mjWt7HDZDDzYshv8fmyhIBPkdOf8wKws=
-github.com/lightninglabs/lndclient v1.0.1-0.20260701212139-09c54915cfba/go.mod h1:DtZg/wz7YFXVCwOwYOJyWKQBnUp1NFg4RQdax3MSYbc=
+github.com/lightninglabs/lndclient v0.22.0-0 h1:OG77yTBkTXNlgOhgKRG3fZUk4zZWb2HhaJJuLxLD7gM=
+github.com/lightninglabs/lndclient v0.22.0-0/go.mod h1:AvjGJvC7N+WCd3zYdEpJWwStktSxGKYL9GD59XO9fGg=
 github.com/lightninglabs/migrate/v4 v4.18.2-9023d66a-fork-pr-2.0.20251211093704-71c1eef09789 h1:7kX7vUgHUazAHcCJ6uzBDa4/2MEGEbMEfa01GtfqmTQ=
 github.com/lightninglabs/migrate/v4 v4.18.2-9023d66a-fork-pr-2.0.20251211093704-71c1eef09789/go.mod h1:99BKpIi6ruaaXRM1A77eqZ+FWPQ3cfRa+ZVy5bmWMaY=
 github.com/lightninglabs/neutrino v0.18.1-0.20261212221151-3eaad906eb66 h1:l/z8K8goXkMLBLSsreOe6NYWofRUksYOwXlVma3rpKk=

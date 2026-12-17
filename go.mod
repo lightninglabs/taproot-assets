@@ -35,7 +35,7 @@ require (
 	github.com/lib/pq v1.12.3
 	github.com/lightninglabs/aperture v0.5.1-0.20260706191149-3c889b604a94
 	github.com/lightninglabs/lightning-node-connect/hashmailrpc v1.0.4-0.20250610182311-2f1d46ef18b7
-	github.com/lightninglabs/lndclient v1.0.1-0.20260701212139-09c54915cfba
+	github.com/lightninglabs/lndclient v0.22.0-0
 	github.com/lightninglabs/neutrino/cache v1.1.4
 	github.com/lightninglabs/taproot-assets/taprpc v1.1.0
 	github.com/lightningnetwork/lnd v0.22.0-beta.internal.rc1
