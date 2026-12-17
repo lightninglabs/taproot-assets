@@ -195,7 +195,7 @@ func testCustomChannelsBreach(ctx context.Context,
 	locateAssetTransfers(t.t, dave, *breachTxid)
 
 	// With the breach transaction mined, Charlie should now have a
-	// transaction in the mempool sweeping *both* commitment outputs.
+	// justice transaction in the mempool claiming Dave's revoked output.
 	// We use a generous timeout because Charlie needs to process the
 	// block, detect the breach, and construct the justice transaction.
 	charlieJusticeTxid, err := waitForNTxsInMempool(
@@ -210,6 +210,19 @@ func testCustomChannelsBreach(ctx context.Context,
 
 	// Charlie should now have a transfer for his justice transaction.
 	locateAssetTransfers(t.t, charlie, *charlieJusticeTxid[0])
+
+	// The justice transaction doesn't claim Charlie's own output on the
+	// breach commitment. Once it confirms, lnd's sweeper sweeps that
+	// output in a transaction of its own, which we mine as well.
+	charlieSweepTxid, err := waitForNTxsInMempool(
+		net.Miner, 1, time.Second*30,
+	)
+	require.NoError(t.t, err)
+
+	t.Logf("Charlie sweep txid: %v", charlieSweepTxid)
+
+	mineBlocks(t, net, 1, 1)
+	locateAssetTransfers(t.t, charlie, *charlieSweepTxid[0])
 
 	// Charlie's balance should now be the same as before the breach
 	// attempt: the amount he minted at the very start.
