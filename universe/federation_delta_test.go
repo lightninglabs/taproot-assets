@@ -492,11 +492,11 @@ func requireSyncedOnly(t *testing.T, local, remote *memUniverseSet,
 }
 
 // TestEnvoyDeltaSyncNeedsGlobalInsert tests that the envoy takes the
-// delta path only when a global sync config allows insert, the same
-// condition under which enumeration sync targets every universe of the
-// remote. A delta page carries every leaf the remote exports, so a node
-// that inserts only into configured universes keeps enumerating just
-// those, and its cursor stays put.
+// delta path only when the global sync configs allow insert for both
+// issuance and transfer proofs, the condition under which a full sync
+// inserts the leaves of every universe of the remote. A delta page
+// carries every leaf the remote exports, so a node that inserts only
+// some universes keeps enumerating, and its cursor stays put.
 func TestEnvoyDeltaSyncNeedsGlobalInsert(t *testing.T) {
 	t.Parallel()
 
@@ -549,18 +549,24 @@ func TestEnvoyDeltaSyncNeedsGlobalInsert(t *testing.T) {
 			skipped: []Identifier{issuanceID, transferID},
 		},
 		{
-			name:      "global issuance insert",
-			cfg:       globalCfgs(true, ProofTypeIssuance),
-			wantDelta: true,
-			synced:    []Identifier{issuanceID},
-			skipped:   []Identifier{transferID},
+			name:    "global issuance insert",
+			cfg:     globalCfgs(true, ProofTypeIssuance),
+			synced:  []Identifier{issuanceID},
+			skipped: []Identifier{transferID},
 		},
 		{
-			name:      "global transfer insert",
-			cfg:       globalCfgs(true, ProofTypeTransfer),
+			name:    "global transfer insert",
+			cfg:     globalCfgs(true, ProofTypeTransfer),
+			synced:  []Identifier{transferID},
+			skipped: []Identifier{issuanceID},
+		},
+		{
+			name: "global insert",
+			cfg: globalCfgs(
+				true, ProofTypeIssuance, ProofTypeTransfer,
+			),
 			wantDelta: true,
-			synced:    []Identifier{transferID},
-			skipped:   []Identifier{issuanceID},
+			synced:    []Identifier{issuanceID, transferID},
 		},
 	}
 
@@ -605,7 +611,8 @@ func TestEnvoyDeltaSyncNeedsGlobalInsert(t *testing.T) {
 // TestEnvoyStartDeltaNeedsGlobalInsert tests that the syncs the envoy
 // runs with the sync configs it stores, against its static members on
 // start up and against a server as it is added, take the delta path
-// only when a global sync config allows insert.
+// only when the global sync configs allow insert for both issuance and
+// transfer proofs.
 func TestEnvoyStartDeltaNeedsGlobalInsert(t *testing.T) {
 	t.Parallel()
 

@@ -254,11 +254,11 @@ func (f *FederationEnvoy) markEnumSync(host string) {
 // syncServerState attempts to sync Universe state with the target server.
 // If the sync is successful (even if no diff is generated), then a new sync
 // event will be logged. Cursor-based delta sync is attempted first when
-// available and global insert is enabled; full enumeration sync remains
-// the path for servers that don't support it and for nodes that insert
-// only configured universes (and the always-correct path on any delta
-// failure), as well as the periodic audit that bounds any divergence the
-// delta path cannot see.
+// available and global insert is enabled for both issuance and transfer
+// proofs; full enumeration sync remains the path for servers that don't
+// support it and for nodes that insert only some universes (and the
+// always-correct path on any delta failure), as well as the periodic
+// audit that bounds any divergence the delta path cannot see.
 func (f *FederationEnvoy) syncServerState(ctx context.Context,
 	addr ServerAddr, syncConfigs SyncConfigs) error {
 
@@ -274,13 +274,14 @@ func (f *FederationEnvoy) syncServerState(ctx context.Context,
 
 	// A delta page carries every leaf the server exports, and the
 	// leaves of universes we don't insert are only dropped once
-	// received. That pays off only with global insert enabled, the
-	// case in which enumeration sync also targets every universe of
-	// the server. Otherwise enumeration fetches just the roots of the
-	// configured universes, which costs far less.
+	// received. That pays off only with global insert enabled for
+	// both issuance and transfer proofs, the case in which a full sync
+	// inserts the leaves of every universe of the server. Otherwise
+	// enumeration sync, which fetches leaves only for the universes
+	// we insert, costs far less.
 	deltaSyncer, canDelta := f.cfg.UniverseSyncer.(DeltaSyncer)
 	if canDelta && !f.cfg.DisableDeltaSync && !auditDue &&
-		syncConfigs.IsGlobalSyncInsertEnabled() {
+		syncConfigs.IsGlobalSyncInsertEnabledForAll() {
 
 		done, diffSize, reset, err := f.tryDeltaSync(
 			ctx, deltaSyncer, addr, syncConfigs,
@@ -1227,6 +1228,25 @@ func (s *SyncConfigs) IsGlobalSyncInsertEnabled() bool {
 			return cfg.AllowSyncInsert
 		},
 	)
+}
+
+// IsGlobalSyncInsertEnabledForAll returns true if the global configs allow
+// insert for both issuance and transfer proofs, in which case a full sync
+// inserts the leaves of every universe of the remote that no universe
+// specific config excludes.
+func (s *SyncConfigs) IsGlobalSyncInsertEnabledForAll() bool {
+	insertEnabled := func(proofType ProofType) bool {
+		for _, cfg := range s.GlobalSyncConfigs {
+			if cfg.ProofType == proofType {
+				return cfg.AllowSyncInsert
+			}
+		}
+
+		return false
+	}
+
+	return insertEnabled(ProofTypeIssuance) &&
+		insertEnabled(ProofTypeTransfer)
 }
 
 // IsSyncInsertEnabled returns true if the given universe is configured to allow
