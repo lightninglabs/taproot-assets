@@ -1,203 +1,133 @@
-# Taproot Assets
+<div align="center">
+  <h1>Taproot Assets</h1>
 
-The Taproot Assets Daemon `tapd` implements the
-[Taproot Assets Protocol](https://github.com/Roasbeef/bips/blob/bip-tap/bip-tap.mediawiki)
-for issuing assets on the Bitcoin blockchain. Taproot Assets leverage
-Taproot transactions to commit to newly created assets and their
-transfers in an efficient and scalable manner. Multiple assets can be
-created and transferred in a single bitcoin UTXO, while witness data is
-transacted and stored off-chain.
+  <p>
+    <strong>Assets on Bitcoin and Lightning</strong>
+  </p>
 
-## Features
+  <p>
+    <a href="https://github.com/lightninglabs/taproot-assets/releases"><img alt="Release" src="https://img.shields.io/github/v/release/lightninglabs/taproot-assets"/></a>
+    <a href="https://github.com/lightninglabs/taproot-assets/actions/workflows/main.yaml"><img alt="CI" src="https://github.com/lightninglabs/taproot-assets/actions/workflows/main.yaml/badge.svg"/></a>
+    <a href="https://pkg.go.dev/github.com/lightninglabs/taproot-assets"><img alt="Go Reference" src="https://pkg.go.dev/badge/github.com/lightninglabs/taproot-assets.svg"/></a>
+    <a href="LICENSE"><img alt="MIT Licensed" src="https://img.shields.io/badge/license-MIT-blue.svg"/></a>
+  </p>
+</div>
 
-- Mint and burn assets
-- Synchronize to universes
-- Send and receive assets
-- Export and import Taproot Asset proofs
-- Create and manage CLI profiles
+`tapd` is the reference implementation of the
+[Taproot Assets Protocol](https://github.com/Roasbeef/bips/blob/bip-tap/bip-tap.mediawiki).
+It runs alongside [`lnd`](https://github.com/lightningnetwork/lnd) and lets
+you issue, hold, send, receive, and burn assets on Bitcoin, and move them over
+Lightning in asset channels.
 
-## How It Works
+Assets are committed to inside Taproot outputs. Many assets can share a single
+bitcoin UTXO, and their witness data and provenance proofs travel off-chain.
+Universe servers publish those proofs so that anyone can verify an asset's
+history back to its issuance.
 
-When minting a new asset, Taproot Assets will generate the relevant
-witness data, assign the asset to a key held by you and publish the
-corresponding bitcoin UTXO -- the minting transaction.
+For building applications on `tapd`, see
+[tap-sdk](https://github.com/lightninglabs/tap-sdk).
 
-The outpoint this minting transaction consumes becomes the
-`genesis_point` of the newly minted asset, acting as its unique
-identifier. Assets can be spent to a new recipient, who provides the
-sender with the necessary information encoded in their Taproot Asset
-address.
+> [!WARNING]
+> The `lnd` seed alone does **not** recover assets. Losing `tapd`'s data
+> directory without a backup loses the assets it holds **and** the bitcoin
+> anchoring them. Read the
+> [Operational Safety Guidelines](docs/safety.md) before using `tapd` on
+> mainnet.
 
-To transact assets, the witnesses in the prior transaction are
-recommitted into one or multiple taproot outputs while the necessary
-witness data is passed to the recipient. Similar to bitcoin
-transactions, the remaining balance is spent back to the sender as a
-change output.
+## Install
 
-[Learn more about the Taproot Assets Protocol.](https://docs.lightning.engineering/the-lightning-network/taproot-assets)
+Signed release binaries are published on the
+[releases page](https://github.com/lightninglabs/taproot-assets/releases), and
+Docker images as
+[`lightninglabs/taproot-assets`](https://hub.docker.com/r/lightninglabs/taproot-assets).
+See [Release Verification](docs/release.md) for how to verify them.
 
-## Architecture
+To build from source (requires the Go version listed in [go.mod](go.mod)):
 
-Taproot Assets are implemented as the Taproot Assets Daemon `tapd`
-and the Taproot Assets Command Line Interface `tapcli`. Additionally,
-`tapd` exposes a gRPC interface to allow for a direct integration into
-applications.
-
-Taproot Assets leverage several `lnd` features including the Taproot
-wallet and signing capabilities. These facilities are accessed through
-`lnd`’s gRPC.
-
-### The Taproot Assets Stack
-
-`Bitcoin blockchain backend <-> lnd <-> tapd`
-
-Custody of Taproot Assets is segmented across `lnd` and `tapd` to
-maximize security. `lnd` holds the private key, which has had a taproot
-tweak applied to it, controlling the Bitcoin UTXO holding the Taproot
-Asset. The taproot tweak on the other hand is held by `tapd`. This
-increases the requirements for asset recovery as both the internal key
-as well as the taproot tweak are necessary to spend the output. This
-prevents `lnd` from accidentally burning Taproot assets.
-
-## Prerequisites
-
-Taproot Assets require [lnd](https://github.com/lightningnetwork/lnd/)
-version `v0.20.0-beta` or later to be synced and running on the
-same Bitcoin network as Taproot Assets (e.g. regtest, simnet,
-testnet3). RPC connections need to be accepted and a
-[valid macaroon](https://docs.lightning.engineering/lightning-network-tools/lnd/macaroons)
-needs to be present.
-
-```shell
-$ git clone https://github.com/lightningnetwork/lnd.git
-$ cd lnd
-$ make install tags="signrpc walletrpc chainrpc invoicesrpc"
+```bash
+git clone https://github.com/lightninglabs/taproot-assets.git
+cd taproot-assets
+make install
 ```
 
-## Installation
+This installs `tapd` and `tapcli` to `$GOPATH/bin`. See
+[Docker](docs/docker.md) to build and run a container instead.
 
-### From Source
+`tapd` is also bundled with
+[Lightning Terminal](https://github.com/lightninglabs/lightning-terminal)
+(`litd`), which is required for asset channels.
 
-Compile Taproot Assets from source by cloning this repository.
-[Go version 1.24](https://go.dev/dl/) or higher is required.
+## Compatibility
 
-```shell
-$ git clone https://github.com/lightninglabs/taproot-assets.git
-$ cd taproot-assets
-$ make install
-```
+`tapd` needs a synced `lnd` on the same network, built with the `signrpc`,
+`walletrpc`, `chainrpc` and `invoicesrpc` build tags.
 
-## Initialization
+| tapd | lnd |
+|------|-----|
+| `v0.9.x` | `v0.22.0-beta` |
+| `v0.8.x` | `v0.21.x-beta` |
+| `v0.7.x` | `v0.20.0-beta` |
 
-Run Taproot Assets with the command `tapd`. Specify how Taproot Assets
-can reach `lnd` and what network to run `tapd` with by passing it
-additional flags. The Bitcoin backend and `lnd` need to be running and
-synced before the Taproot Assets daemon can be started.
+The [release notes](docs/release-notes) list breaking changes between
+versions.
 
-```shell
-$ tapd --network=testnet --debuglevel=debug \
+## Quick Start
+
+Start `tapd` against a running `lnd`:
+
+```bash
+tapd --network=testnet4 \
     --lnd.host=localhost:10009 \
-    --lnd.macaroonpath=~/.lnd/data/chain/bitcoin/testnet/admin.macaroon \
+    --lnd.macaroonpath=~/.lnd/data/chain/bitcoin/testnet4/admin.macaroon \
     --lnd.tlspath=~/.lnd/tls.cert
 ```
 
-## Usage
+Mint an asset and list it:
 
-See a full list of options by executing:
-
-```shell
-$ tapd --help
+```bash
+tapcli assets mint --type normal --name fantasycoin --supply 100
+tapcli assets mint finalize
+tapcli assets list
 ```
 
-Use `tapcli` to interact with `tapd`:
+Receive an asset by creating an address for it:
 
-```shell
-$ tapcli assets mint --type normal \
-    --name fantasycoin --supply 100 --meta_bytes "fantastic money"
-$ tapcli assets mint finalize
-$ tapcli assets list
+```bash
+tapcli addrs new --asset_id bab08407[...]129bf6d0 --amt 21
 ```
 
-Synchronize yourself with a universe, for example the one running as
-part of the issuer's `tapd`.
+Send to an address:
 
-```shell
-$ tapcli universe sync --universe_host testnet.universe.lightning.finance
+```bash
+tapcli assets send --addr taptb1q[...]tywpre3a
 ```
 
-Add multiple universes to your local federation to always stay up
-to date. You can also use the universe to query existing assets and
-their metadata. You may also configure your tapd instance to listen
-to incoming requests with `--rpclisten 0.0.0.0:10029` to run your own
-universe.
+`tapd --help` and `tapcli --help` list every option and command.
 
-```shell
-$ tapcli universe federation add \
-    --universe_host testnet.universe.lightning.finance
-$ tapcli universe roots
-```
+## Documentation
 
-Once you have obtained the necessary proofs and asset IDs, you can
-generate a Taproot Asset address for a specific asset and amount.
+- [User Guides](https://docs.lightning.engineering/lightning-network-tools/taproot-assets)
+- [Protocol Overview](https://docs.lightning.engineering/the-lightning-network/taproot-assets)
+- [API Reference](https://lightning.engineering/api-docs/api/taproot-assets/)
+- [Operational Safety](docs/safety.md)
+- [Backup and Recovery](docs/backup.md)
+- [RFQ and Decimal Display](docs/rfq-and-decimal-display.md)
+- [Portfolio Pilot](docs/portfolio_pilot.md)
+- [Asset Channels](docs/taproot-asset-channels.md)
+- [Developer Deep Dive](docs/developer-deep-dive.md)
+- [Transaction Flow](docs/developer-transaction-flow.md)
+- [External Signing](docs/external-signing-psbt-workflow.md)
+- [Hardware Wallet Support](docs/hardware-wallet-support.md)
+- [Release Notes](docs/release-notes)
 
-```shell
-$ tapcli addrs new --asset_id bab08407[...]129bf6d0 --amt 21
-```
+## Community
 
-The sender can now fulfill the request by initiating the transfer:
+- Report bugs and request features on the
+  [issue tracker](https://github.com/lightninglabs/taproot-assets/issues).
+- Ask questions in `#taproot-assets` on the
+  [Lightning Labs Slack](https://lightning.engineering/slack.html).
+- Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
-```shell
-$ tapcli assets send --addr taptb1q[...]tywpre3a
-```
-## Development
+## License
 
-### API
-
-Taproot Assets exposes a gRPC (port 10029) and a REST
-(port 8089) API. Connections are encrypted with TLS and
-authenticated using macaroons. The API is documented
-[here](https://lightning.engineering/api-docs/api/taproot-assets/), and
-further guides can be found
-[here](https://docs.lightning.engineering/lightning-network-tools/taproot-assets).
-
-### Mainnet
-
-`tapd` has supported mainnet since version `v0.3.0`.
-
-**IMPORTANT NOTE**: To avoid loss of funds, it's imperative that you read the
-[Operational Safety Guidelines](docs/safety.md) before using `tapd` on
-mainnet!
-
-The daemon is still in `alpha` state, which means there can still be bugs and
-not all desired data safety and backup mechanisms have been implemented yet.
-
-#### Important Note for Umbrel and Lightning Terminal Users
-
-**DO NOT UNDER ANY CIRCUMSTANCE** uninstall (or re-install) the "Lightning
-Terminal" app without first making a manual backup of all local `tapd` data,
-if you are using Taproot Assets as part of the "Lightning Terminal" app with
-Umbrel -- or any comparable node-in-a-box solution.  Uninstalling Umbrel apps
-deletes application data. This Taproot Assets application data encumbers
-Taproot Assets **AND** bitcoin funds. Receiving and sending `tapd` assets
-updates the daemon's funds-custody material. Merely having the `lnd` seed phrase
-is **NOT** enough to restore assets minted or received.
-
-**WITHOUT BACKUP BEFORE DELETION, FUNDS ARE DESTROYED**.
-
-## RFQ and Price Oracle System
-
-Everything related to the RFQ (Request For Quote) system, the asset's currency
-precision (decimal display) and the RFQ price oracle can be found in
-[this document](./docs/rfq-and-decimal-display.md).
-
-## Bug Reports and Feature Requests
-
-Please use the [GitHub issue tracker](https://github.com/lightninglabs/taproot-assets/issues)
-to report bugs, or to request specific improvements.
-
-## Join us on Slack
-
-Join us in the [Lightning Labs Slack](https://lightning.engineering/slack.html)
-and join the `#taproot-assets` channel to ask questions and interact
-with the community.
-
+Licensed under the [MIT License](LICENSE).
