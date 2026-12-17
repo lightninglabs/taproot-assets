@@ -13,7 +13,7 @@
 
 # Breaking Changes
 
-- **(Universe tree version)**:
+- **(New universe tree version)**:
   [PR#2402](https://github.com/lightninglabs/taproot-assets/pull/2402)
   keys universe leaves by asset ID. Nodes only sync with universe
   servers on the new tree version, so older nodes can't sync with a
@@ -22,7 +22,7 @@
   still use a v0.9.0 proof courier. The universe trees are rebuilt on
   upgrade, which takes longer on large universe servers.
 
-- **(Universe TLS verification)**:
+- **(TLS verification by default)**:
   [PR#2355](https://github.com/lightninglabs/taproot-assets/pull/2355)
   verifies the certificates of universe servers, proof couriers and
   auth mailboxes against the system roots by default. A server with a
@@ -44,11 +44,10 @@
 
 - [Re-org Watcher](https://github.com/lightninglabs/taproot-assets/pull/2266):
   tapd now follows transfers, receives, mints, sweeps and supply
-  commitments through chain re-orgs
-  ([PR#2287](https://github.com/lightninglabs/taproot-assets/pull/2287)),
-  and rolls back or refreshes local state as needed. Mint universe
-  publication and supply updates now wait for `--reorgsafedepth`
-  confirmations (six by default, or 120 on testnet).
+  commitments through chain re-orgs, and rolls back or refreshes local
+  state as needed. Mint universe publication and supply updates now
+  wait for `--reorgsafedepth` confirmations (six by default, or 120 on
+  testnet).
 
 - [RBF Cooperative Close](https://github.com/lightninglabs/taproot-assets/pull/2321):
   asset channels support lnd's RBF cooperative close flow, so that both
@@ -64,14 +63,15 @@
   nodes that insert the proofs of all assets, as with
   `--universe.sync-all-assets`, fetch only the proofs a server added
   since their last sync, from servers that support it, and still run a
-  full sync periodically. Other nodes sync only the universes they
+  full sync periodically. Other nodes sync only the assets they
   track, as before.
 
 ## RPC Additions
 
-- [ListAnchorings](https://github.com/lightninglabs/taproot-assets/pull/2266):
-  PR#2266 adds the `ListAnchorings` RPC, which lists what the re-org
-  watcher tracks, along with a Prometheus collector for it.
+- **ListAnchorings**:
+  [PR#2266](https://github.com/lightninglabs/taproot-assets/pull/2266)
+  adds the `ListAnchorings` RPC, which lists what the re-org watcher
+  tracks, along with a Prometheus collector for it.
 
 # Improvements
 
