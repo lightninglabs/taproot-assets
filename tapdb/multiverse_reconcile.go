@@ -168,9 +168,9 @@ func rootDiverged(ctx context.Context, db BaseMultiverseStore,
 
 	// The error only marks the proof type as having no multiverse
 	// tree; that is a skip, not a failure.
-	//nolint:nilerr
-	if _, err := namespaceForProof(id.ProofType); err != nil {
-		return false, id, nil
+	namespace, err := namespaceForProof(id.ProofType)
+	if err != nil {
+		return false, id, nil //nolint:nilerr
 	}
 
 	if row.AssetID != nil {
@@ -189,19 +189,18 @@ func rootDiverged(ctx context.Context, db BaseMultiverseStore,
 
 	expected := multiverseLeafNode(id, rootNode)
 
-	// Look up the universe's multiverse leaf directly, keyed the same
-	// way the insert path keys it: by group key when the universe is
-	// grouped, by asset ID otherwise.
-	query := QueryMultiverseLeaves{
-		ProofType: id.ProofType.String(),
-	}
-	if id.GroupKey != nil {
-		query.GroupKey = schnorr.SerializePubKey(id.GroupKey)
-	} else {
-		query.AssetID = id.AssetID[:]
-	}
-
-	leaves, err := db.QueryMultiverseLeaves(ctx, query)
+	// Look up the universe's multiverse leaf by its key in the proof
+	// type's multiverse, keyed the same way the insert path keys it,
+	// which the unique index on multiverse leaves covers. Filtering on
+	// the leaf's asset ID or group key instead can't use an index, and
+	// on SQLite scans every tree node once per universe.
+	leafKey := id.Bytes()
+	leaves, err := db.QueryMultiverseLeafByKey(
+		ctx, sqlc.QueryMultiverseLeafByKeyParams{
+			LeafNodeKey:       leafKey[:],
+			LeafNodeNamespace: namespace,
+		},
+	)
 	if err != nil {
 		return false, id, err
 	}

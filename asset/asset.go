@@ -2238,6 +2238,12 @@ func (a *Asset) Decode(r io.Reader) error {
 		return err
 	}
 
+	// The encoder refuses an asset without a script key, so an encoding
+	// without one is malformed, and the asset couldn't be encoded again.
+	if a.ScriptKey.PubKey == nil {
+		return ErrNoScriptKey
+	}
+
 	a.UnknownOddTypes = unknownOddTypes
 
 	return nil

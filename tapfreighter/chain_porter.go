@@ -1484,11 +1484,9 @@ func (p *ChainPorter) transferReceiverProof(pkg *sendPackage) error {
 
 		defer courier.Close()
 
-		// Update courier events subscribers before attempting to
-		// deliver proof.
-		p.subscriberMtx.Lock()
-		courier.SetSubscribers(p.subscribers)
-		p.subscriberMtx.Unlock()
+		// The courier publishes its events, such as backoff waits, to
+		// our subscribers, through our publisher, which guards them.
+		courier.SetEventPublisher(p.publishSubscriberEvent)
 
 		// Deliver proof to proof courier service.
 		recipient := proof.Recipient{

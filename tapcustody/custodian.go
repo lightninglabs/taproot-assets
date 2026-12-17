@@ -997,11 +997,9 @@ func (c *Custodian) fetchProof(ctx context.Context, addr *address.Tap,
 			"service handle: %w", err)
 	}
 
-	// Update courier handle events subscribers before attempting to
-	// retrieve proof.
-	c.statusEventsSubsMtx.Lock()
-	courier.SetSubscribers(c.statusEventsSubs)
-	c.statusEventsSubsMtx.Unlock()
+	// The courier publishes its events, such as backoff waits, to our
+	// status event subscribers, through our publisher, which guards them.
+	courier.SetEventPublisher(c.publishSubscriberStatusEvent)
 
 	// Sleep to give the sender an opportunity to transfer the proof to the
 	// proof courier service. Without this delay our first attempt at
@@ -2400,6 +2398,11 @@ func isWalletTaprootOutput(out *lnrpc.OutputDetail) bool {
 // AddrMatchesAsset returns true if the given asset state (ID, group key,
 // script key) matches the state represented in the address.
 func AddrMatchesAsset(addr *address.AddrWithKeyInfo, a *asset.Asset) bool {
+	// An asset without a script key can't match the address' script key.
+	if a.ScriptKey.PubKey == nil {
+		return false
+	}
+
 	groupKeyBothNil := (addr.GroupKey == nil) && (a.GroupKey == nil)
 	groupKeyNoneNil := (addr.GroupKey != nil) && (a.GroupKey != nil)
 

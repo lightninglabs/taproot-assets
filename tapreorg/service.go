@@ -1119,6 +1119,8 @@ func (w *Watcher) stopSensor(id AnchoringID) {
 // it. A site that does not know when an outpoint was created — an
 // unconfirmed output, say — passes zero rather than guessing low,
 // since a low hint makes some chain backends rescan from there.
+// Either hint is clamped by the threshold's re-org depth, since a
+// re-org can mine the spend below the tip the hint was taken at.
 func (w *Watcher) watchTrigger(s *sensor, trigger TriggerOutPoint) error {
 	op := trigger.OutPoint
 	reOrgChan := make(chan struct{}, 1)
@@ -1127,6 +1129,7 @@ func (w *Watcher) watchTrigger(s *sensor, trigger TriggerOutPoint) error {
 	if hint == 0 {
 		hint = s.anchoring.CreatedHeight
 	}
+	hint = clampHint(hint, s.anchoring.Threshold)
 	spendChan, errChan, err := w.cfg.Notifier.RegisterSpendNtfn(
 		s.ctx, &op, trigger.PkScript, hint, reOrgChan,
 	)
@@ -1193,10 +1196,14 @@ func watchScript(tx *wire.MsgTx) ([]byte, error) {
 	return nil, errors.New("no standard output script")
 }
 
-// earliestSpendHint returns the lowest height at which any spend of
-// the anchoring's trigger set could have confirmed: the lowest
-// trigger height hint, falling back to the anchoring's creation
-// height when the triggers carry none.
+// earliestSpendHint returns the anchoring's base height hint: the
+// lowest trigger height hint, falling back to the anchoring's creation
+// height when the triggers carry none, lowered to any recorded
+// candidate's location, since a seed confirmed before its registration
+// sits below the creation height, possibly already past the threshold.
+// Each of these is a chain tip or a recorded location, which a re-org
+// can undercut, so callers clamp the result (see clampHint) before
+// subscribing with it.
 func earliestSpendHint(a *Anchoring) uint32 {
 	var hint uint32
 	for _, trigger := range a.Triggers.OutPoints() {
@@ -1210,8 +1217,35 @@ func earliestSpendHint(a *Anchoring) uint32 {
 	if hint == 0 {
 		hint = a.CreatedHeight
 	}
+	for _, candidate := range a.Spends {
+		hint = min(hint, candidate.W.Height())
+	}
 
 	return hint
+}
+
+// clampHint lowers a subscription height hint by the deepest re-org
+// the threshold admits, flooring it at one. On a backend without a
+// transaction index the notifier's historical dispatch scans only from
+// the hint up, so a hint above the evidence hides the evidence for
+// good. A hint is a chain tip or a recorded location, and both can lie
+// above where the evidence ends up: a re-org can mine a spend below
+// the tip a hint was taken at, or move a recorded transaction lower.
+// Within the contract no re-org truncates a block that ever held
+// threshold confirmations, so every block joining the chain after a
+// hint was taken, and every later location of a transaction recorded
+// at the hint, sits above hint-(threshold-1). A threshold of one admits
+// no re-org at all.
+func clampHint(hint, threshold uint32) uint32 {
+	var reach uint32
+	if threshold > 1 {
+		reach = threshold - 1
+	}
+	if hint <= reach {
+		return 1
+	}
+
+	return hint - reach
 }
 
 // watchCandidate opens the location and certification subscriptions
@@ -1224,13 +1258,15 @@ func earliestSpendHint(a *Anchoring) uint32 {
 // act-tier truth: the notifier fires it exactly when the candidate
 // genuinely holds the threshold depth on the dominant chain.
 //
-// The subscriptions hint from the trigger set, never from the
-// candidate's recorded or reported height: the notifier starts its
-// historical rescan no lower than the hint, and a height observed
-// before a re-org (across a restart, say) may lie above where the
-// transaction now sits, hiding it from the rescan for good on
-// backends without a transaction index. The trigger hints bound
-// every possible spend from below, so they are always safe.
+// The subscriptions hint from the anchoring's earliest spend hint,
+// clamped by its threshold. The notifier starts its historical rescan
+// no lower than the hint, so a hint above the transaction hides it for
+// good on backends without a transaction index, and no unclamped hint
+// bounds the transaction from below: a trigger hint, or the
+// registration height standing in for one, is a chain tip a re-org can
+// mine the transaction below, and a recorded height may lie above
+// where a re-org has since put it (across a restart, say). Clamped,
+// either bounds every location the contract admits.
 func (w *Watcher) watchCandidate(s *sensor, txid chainhash.Hash,
 	tx *wire.MsgTx) error {
 
@@ -1238,7 +1274,9 @@ func (w *Watcher) watchCandidate(s *sensor, txid chainhash.Hash,
 		return nil
 	}
 
-	heightHint := earliestSpendHint(s.anchoring)
+	heightHint := clampHint(
+		earliestSpendHint(s.anchoring), s.anchoring.Threshold,
+	)
 	id := s.anchoring.ID
 
 	// A spender none of whose outputs the notifier accepts — the
@@ -1363,14 +1401,17 @@ func (w *Watcher) watchCandidate(s *sensor, txid chainhash.Hash,
 // watchForeclosure opens the certification subscription for a staged
 // foreclosing transaction at the child's threshold depth.
 //
-// The subscription hints from the parent's trigger set, never from
-// the foreclosing witness's recorded height: the staged evidence may
-// record a location a re-org has since displaced downward (across a
-// restart, say), and a hint above the transaction's true height hides
-// it from the historical rescan for good on backends without a
-// transaction index. The foreclosing transaction spends the parent's
-// trigger set, so the parent's trigger hints bound its confirmation
-// height from below.
+// The subscription hints from the lower of the parent's earliest spend
+// hint and the foreclosing witness's recorded height, clamped by the
+// deeper of the two anchorings' thresholds, so that it bounds the
+// transaction's location under either's contract. A hint above the
+// transaction's true height hides it from the historical rescan for
+// good on backends without a transaction index. The parent's hint
+// alone does not bound it: the cause witness of a parent foreclosed in
+// turn spends an ancestor's trigger set, not the parent's, and can sit
+// below every hint the parent carries. Nor does the recorded height
+// alone: a re-org may since have displaced the transaction downward
+// (across a restart, say), which the clamp covers.
 func (w *Watcher) watchForeclosure(ctx context.Context, s *sensor,
 	parent AnchoringID, foreclosing Witness) error {
 
@@ -1396,7 +1437,10 @@ func (w *Watcher) watchForeclosure(ctx context.Context, s *sensor,
 		return fmt.Errorf("unable to load foreclosing parent %d: %w",
 			parent, err)
 	}
-	heightHint := earliestSpendHint(parentAnchoring)
+	heightHint := clampHint(
+		min(earliestSpendHint(parentAnchoring), foreclosing.Height()),
+		max(s.anchoring.Threshold, parentAnchoring.Threshold),
+	)
 
 	confEvent, errChan, err := w.cfg.Notifier.RegisterConfirmationsNtfn(
 		s.ctx, &txid, script, s.anchoring.Threshold,

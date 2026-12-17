@@ -61,8 +61,11 @@
   a fresh node connected to an lnd restored from the same seed.
 
 - [Universe Delta Sync](https://github.com/lightninglabs/taproot-assets/pull/2202):
-  the universe federation syncer fetches only the proofs a node lacks
-  from servers that support it, and still runs a full sync periodically.
+  nodes that insert the proofs of all assets, as with
+  `--universe.sync-all-assets`, fetch only the proofs a server added
+  since their last sync, from servers that support it, and still run a
+  full sync periodically. Other nodes sync only the universes they
+  track, as before.
 
 ## RPC Additions
 

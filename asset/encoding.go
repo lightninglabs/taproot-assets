@@ -40,6 +40,9 @@ var (
 	// ErrRecordLength is returned when a record's value does not occupy
 	// exactly the record's declared length.
 	ErrRecordLength = errors.New("record: length mismatch")
+
+	// ErrNoScriptKey is returned when an encoded asset has no script key.
+	ErrNoScriptKey = errors.New("asset: no script key")
 )
 
 // encodeOnce caches the serialization of a TLV record value so that the
@@ -63,10 +66,13 @@ func (e *encodeOnce) run() {
 	e.encoded = buf.Bytes()
 }
 
+// size returns the length of the value's encoding. A size function can't
+// return an error, so on an encoding error it returns zero and leaves the
+// error to encode, which the stream calls next.
 func (e *encodeOnce) size() uint64 {
 	e.run()
 	if e.err != nil {
-		panic(e.err)
+		return 0
 	}
 	return uint64(len(e.encoded))
 }

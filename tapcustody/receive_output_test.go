@@ -251,8 +251,8 @@ func TestVerifyReceiveOutputMissingScriptKey(t *testing.T) {
 		},
 	}
 
-	// Encode an asset TLV payload without the script-key record so
-	// AsSingleProof succeeds with a nil ScriptKey.PubKey.
+	// Encode an asset TLV payload without the script-key record, which the
+	// asset decoder refuses.
 	var assetBuf bytes.Buffer
 	assetStream, err := tlv.NewStream(
 		asset.NewLeafVersionRecord(&paid.Version),
@@ -280,14 +280,13 @@ func TestVerifyReceiveOutputMissingScriptKey(t *testing.T) {
 	require.NoError(t, proofStream.Encode(&proofBuf))
 
 	blob := proof.Blob(proofBuf.Bytes())
-	decoded, err := blob.AsSingleProof()
-	require.NoError(t, err)
-	require.Nil(t, decoded.Asset.ScriptKey.PubKey)
+	_, err = blob.AsSingleProof()
+	require.ErrorIs(t, err, asset.ErrNoScriptKey)
 
 	err = verifyReceiveOutput(addr, op, []*proof.AnnotatedProof{{
 		Blob: blob,
 	}})
-	require.ErrorContains(t, err, "script key is missing")
+	require.ErrorIs(t, err, asset.ErrNoScriptKey)
 }
 
 // secondFailsVerifier accepts the first file it verifies like stubVerifier and

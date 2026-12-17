@@ -38,6 +38,10 @@ var (
 	ErrSpenderProofMissing = errors.New(
 		"missing spender proof for Taproot Asset commitment",
 	)
+
+	// ErrNoInternalKey is returned when an encoded taproot proof has no
+	// internal key.
+	ErrNoInternalKey = errors.New("taproot proof has no internal key")
 )
 
 // CommitmentProof represents a full commitment proof for an asset. It can
@@ -313,6 +317,12 @@ func (p *TaprootProof) Decode(r io.Reader) error {
 	)
 	if err != nil {
 		return err
+	}
+
+	// The encoder refuses a nil internal key, so an encoding without one
+	// is malformed, and the proof couldn't be encoded again.
+	if p.InternalKey == nil {
+		return ErrNoInternalKey
 	}
 
 	p.UnknownOddTypes = unknownOddTypes

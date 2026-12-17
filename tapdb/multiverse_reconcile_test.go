@@ -3,6 +3,7 @@ package tapdb
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/lightninglabs/taproot-assets/asset"
@@ -400,4 +401,57 @@ func TestReconcileMultiverseSyncerCache(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, roots, numHealthy+1)
+}
+
+// explainQueryPlan returns the detail column of SQLite's query plan for the
+// given query and arguments.
+func explainQueryPlan(t *testing.T, db *BaseDB, query string,
+	args ...any) []string {
+
+	rows, err := db.QueryContext(
+		context.Background(), "EXPLAIN QUERY PLAN "+query, args...,
+	)
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var details []string
+	for rows.Next() {
+		var (
+			id, parent, notUsed int
+			detail              string
+		)
+		err := rows.Scan(&id, &parent, &notUsed, &detail)
+		require.NoError(t, err)
+
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+
+	return details
+}
+
+// TestReconcileLeafLookupPlan asserts that SQLite serves the reconcile's
+// per-universe multiverse leaf lookup through indexes, rather than scanning
+// the multiverse leaves or the tree nodes once per universe, which on a large
+// store made the startup reconcile take hours.
+func TestReconcileLeafLookupPlan(t *testing.T) {
+	t.Parallel()
+
+	db := NewTestDB(t)
+	if db.Backend() != sqlc.BackendTypeSqlite {
+		t.Skip("query plan details are specific to SQLite")
+	}
+
+	details := explainQueryPlan(
+		t, db.BaseDB, sqlc.QueryMultiverseLeafByKey,
+		test.RandBytes(32), issuanceMultiverseNS,
+	)
+	require.NotEmpty(t, details)
+
+	for _, detail := range details {
+		require.Falsef(
+			t, strings.HasPrefix(detail, "SCAN"),
+			"query plan scans a table: %v", details,
+		)
+	}
 }

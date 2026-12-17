@@ -356,6 +356,18 @@ func newReadyGatedRegistrar(registrar grpc.ServiceRegistrar,
 	}
 }
 
+// NewGatedRegistrar wraps the passed registrar so that all services registered
+// through it have their unary and stream handlers gated on the passed check,
+// which returns the error to refuse calls with until the service is ready.
+func NewGatedRegistrar(registrar grpc.ServiceRegistrar,
+	gate func() error) grpc.ServiceRegistrar {
+
+	return &readyGatedRegistrar{
+		ServiceRegistrar: registrar,
+		gate:             gate,
+	}
+}
+
 // RegisterService wraps each of the service's unary method and stream handlers
 // with the readiness gate before delegating to the underlying registrar.
 //

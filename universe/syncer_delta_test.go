@@ -892,7 +892,8 @@ func TestSyncUniverseDeltaNonMonotoneRemote(t *testing.T) {
 
 // TestSyncUniverseDeltaPageCap tests that a remote advancing the
 // cursor indefinitely without ever converging is cut off by the page
-// bound rather than holding the sync (and its global lock) forever.
+// bound rather than holding the sync (and its global lock) forever, and
+// that the run returns the cursor it reached.
 func TestSyncUniverseDeltaPageCap(t *testing.T) {
 	t.Parallel()
 
@@ -911,8 +912,51 @@ func TestSyncUniverseDeltaPageCap(t *testing.T) {
 	)
 	addr := NewServerAddrFromStr("endless-peer:10029")
 
-	_, err := syncer.SyncUniverseDelta(ctx, addr, 0, allowAllConfigs())
-	require.ErrorContains(t, err, "pages")
+	res, err := syncer.SyncUniverseDelta(
+		ctx, addr, 0, allowAllConfigs(),
+	)
+	require.NoError(t, err)
+	require.Equal(t, uint64(maxDeltaPages), res.NewCursor)
+	require.Empty(t, res.Diffs)
+}
+
+// TestSyncUniverseDeltaPageCapResumes tests that an honest backlog
+// longer than the page bound is drained across runs: a run that reaches
+// the bound returns the cursor it reached, and the next run resumes from
+// there. The backlog's leaves belong to a universe without insert
+// enabled, so the retention budget never ends a run before the bound.
+func TestSyncUniverseDeltaPageCapResumes(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pageSize := uint64(RequestPageSize)
+
+	remote := newRepeatingDeltaEngine(t, maxDeltaPages+1, 64)
+	cfg := allowAllConfigs()
+	cfg.UniSyncConfigs = []*FedUniSyncConfig{{
+		UniverseID:      remote.id,
+		AllowSyncInsert: false,
+	}}
+
+	local := newMemUniverseSet()
+	syncer := newMemSyncer(
+		local, func() DiffEngine { return remote }, 200,
+	)
+	addr := NewServerAddrFromStr("backlogged-peer:10029")
+
+	res, err := syncer.SyncUniverseDelta(ctx, addr, 0, cfg)
+	require.NoError(t, err)
+	require.Equal(t, maxDeltaPages, remote.calls)
+	require.Equal(t, maxDeltaPages*pageSize, res.NewCursor)
+	require.Empty(t, res.Diffs)
+
+	// The next run picks up the last full page and the empty tail page
+	// after it.
+	res, err = syncer.SyncUniverseDelta(ctx, addr, res.NewCursor, cfg)
+	require.NoError(t, err)
+	require.Equal(t, maxDeltaPages+2, remote.calls)
+	require.Equal(t, (maxDeltaPages+1)*pageSize, res.NewCursor)
+	require.Empty(t, res.Diffs)
 }
 
 // repeatingDeltaEngine serves full pages of one verifying leaf, each

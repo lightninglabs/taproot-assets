@@ -18,6 +18,7 @@ import (
 	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/record"
+	"github.com/lightningnetwork/lnd/tlv"
 	"github.com/stretchr/testify/require"
 )
 
@@ -332,6 +333,31 @@ func TestCloseOutCustomData(t *testing.T) {
 			pubKeyHexStr(&key) + `"`
 		require.Contains(t, formattedJSON.String(), expected)
 	}
+}
+
+// TestCloseOutCustomDataNoAssetKey tests that close data without an asset
+// internal key, which a peer without an asset balance may leave out, formats
+// with an empty asset internal key.
+func TestCloseOutCustomDataNoAssetKey(t *testing.T) {
+	btcKey := test.RandPubKey(t)
+	btcRec := tlv.NewPrimitiveRecord[BtcKeyShutdownType](btcKey)
+	keysRec := tlv.NewRecordT[ScriptKeysShutdownType](ScriptKeyMap{})
+
+	stream, err := tlv.NewStream(btcRec.Record(), keysRec.Record())
+	require.NoError(t, err)
+
+	var customChannelData bytes.Buffer
+	require.NoError(t, stream.Encode(&customChannelData))
+
+	channelJSON, err := jsonFormatCloseOutCustomData(
+		customChannelData.Bytes(),
+	)
+	require.NoError(t, err)
+
+	var closeOutput rfqmsg.JsonCloseOutput
+	require.NoError(t, json.Unmarshal(channelJSON, &closeOutput))
+	require.Equal(t, pubKeyHexStr(btcKey), closeOutput.BtcInternalKey)
+	require.Empty(t, closeOutput.AssetInternalKey)
 }
 
 // TestHtlcCustomData tests that we can read the custom data from a HTLC
