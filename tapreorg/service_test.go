@@ -2958,6 +2958,13 @@ func TestWatcherForeclosureOffChainDowngrade(t *testing.T) {
 // The harness (database, sim, watcher) is shared across iterations
 // for speed; each iteration uses fresh outpoints and candidates, so
 // prior iterations' anchorings cannot influence its assertions.
+//
+// Re-org depths are drawn regardless of the threshold, and live phases
+// must follow the chain all the same, which holds only while every
+// subscription can find what it must: the trigger carries a hint of
+// one, as a backend with a transaction index effectively does. The
+// sites' hints are the world tests' (TestWatcherWorldInContract,
+// TestWatcherWorldDeep).
 func TestWatcherRapid(t *testing.T) {
 	h := newHarness(t)
 	h.start()

@@ -702,6 +702,38 @@ func (c *Chain) TxHeight(txid chainhash.Hash) (uint32, bool) {
 	return loc.height, true
 }
 
+// TxLocation returns the block hash, height and index within its block
+// at which the given transaction sits in the current chain, if it
+// does. Like TxHeight it never fails, so a test oracle can read the
+// chain while injected notifier failures are pending.
+func (c *Chain) TxLocation(txid chainhash.Hash) (chainhash.Hash, uint32,
+	uint32, bool) {
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	loc := c.findTx(txid)
+	if loc == nil {
+		return chainhash.Hash{}, 0, 0, false
+	}
+
+	return loc.blockHash, loc.height, loc.txIndex, true
+}
+
+// BlockHashes returns the hashes of the current chain's blocks, lowest
+// first.
+func (c *Chain) BlockHashes() []chainhash.Hash {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	hashes := make([]chainhash.Hash, len(c.blocks))
+	for i, block := range c.blocks {
+		hashes[i] = block.hash
+	}
+
+	return hashes
+}
+
 // SpendSubscribed reports whether a live spend subscription is open
 // for the outpoint.
 func (c *Chain) SpendSubscribed(op wire.OutPoint) bool {
