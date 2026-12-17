@@ -44,11 +44,12 @@ func (e *ErrJournalRewind) Error() string {
 }
 
 // maxDeltaPages bounds the number of pages a single delta sync run
-// will consume. An honest remote needs one page per RequestPageSize
-// new leaves, so the bound only trips on a multi-million-leaf backlog
-// — or on a remote feeding endless artificial pages. Either way the
-// run errors out and the caller falls back to enumeration sync, which
-// handles both cases correctly.
+// will consume, so that no run holds the sync lock indefinitely. An
+// honest remote needs one page per RequestPageSize new leaves, so the
+// bound only trips on a multi-million-leaf backlog — or on a remote
+// feeding endless artificial pages. Either way the run stops at the
+// page boundary and returns the cursor reached, as it does once the
+// retention budget is spent, and the next run resumes from there.
 const maxDeltaPages = 10_000
 
 // maxDeltaRetainedBytes bounds the raw proof bytes a single delta sync
@@ -145,9 +146,17 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 	)
 
 	for pages := 0; ; pages++ {
+		// The page bound is reached: every page so far is verified
+		// and inserted, so the run ends here with the cursor it
+		// reached, and the next run picks up the rest. Erroring out
+		// instead would discard that cursor and have every later run
+		// fetch the same pages again.
 		if pages >= maxDeltaPages {
-			return nil, fmt.Errorf("delta sync exceeded %d pages "+
-				"(cursor=%d)", maxDeltaPages, cursor)
+			log.Infof("Delta sync page bound reached after %d "+
+				"pages, ending run at cursor=%d", pages,
+				cursor)
+
+			break
 		}
 
 		page, err := deltaEngine.SyncDelta(ctx, cursor, defaultPageSize)
