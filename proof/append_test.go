@@ -1502,13 +1502,16 @@ func buildMergeSuffixWithKeys(t *testing.T, sharedAnchorOut bool,
 	leafFile := NewEmptyFile(V0)
 	require.NoError(t, leafFile.Decode(bytes.NewReader(leafBlob)))
 
-	return suffix, map[asset.PrevID]*File{
+	files := map[asset.PrevID]*File{
 		*rootPrevID: rootFile,
 		*leafPrevID: leafFile,
-	}, map[asset.PrevID]*btcec.PrivateKey{
+	}
+	privKeys := map[asset.PrevID]*btcec.PrivateKey{
 		*rootPrevID: rootPrivKey,
 		*leafPrevID: leafPrivKey,
 	}
+
+	return suffix, files, privKeys
 }
 
 // lockMergeInput transfers a merge input to a time locked asset. It returns
