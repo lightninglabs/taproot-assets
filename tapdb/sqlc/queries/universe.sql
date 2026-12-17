@@ -620,3 +620,13 @@ JOIN multiverse_roots r
 WHERE r.proof_type = @proof_type AND
       (l.asset_id = @asset_id OR @asset_id IS NULL) AND
       (l.group_key = @group_key OR @group_key IS NULL);
+
+-- name: QueryMultiverseLeafByKey :many
+SELECT smt_nodes.value AS universe_root_hash,
+       smt_nodes.sum AS universe_root_sum
+FROM multiverse_leaves l
+JOIN mssmt_nodes smt_nodes
+  ON l.leaf_node_key = smt_nodes.key AND
+     l.leaf_node_namespace = smt_nodes.namespace
+WHERE l.leaf_node_key = @leaf_node_key AND
+      l.leaf_node_namespace = @leaf_node_namespace;

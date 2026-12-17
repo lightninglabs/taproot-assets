@@ -478,6 +478,7 @@ type Querier interface {
 	QueryForwards(ctx context.Context, arg QueryForwardsParams) ([]QueryForwardsRow, error)
 	QueryLastEventHeight(ctx context.Context, version int16) (int64, error)
 	QueryLatestSupplyCommitment(ctx context.Context, groupKey []byte) (QueryLatestSupplyCommitmentRow, error)
+	QueryMultiverseLeafByKey(ctx context.Context, arg QueryMultiverseLeafByKeyParams) ([]QueryMultiverseLeafByKeyRow, error)
 	QueryMultiverseLeaves(ctx context.Context, arg QueryMultiverseLeavesParams) ([]QueryMultiverseLeavesRow, error)
 	QueryPassiveAssets(ctx context.Context, transferID int64) ([]QueryPassiveAssetsRow, error)
 	QueryPendingForwards(ctx context.Context) ([]QueryPendingForwardsRow, error)
