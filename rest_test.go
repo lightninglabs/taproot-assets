@@ -561,8 +561,8 @@ func TestRESTWebSocketReadLimit(t *testing.T) {
 		r *http.Request) {
 
 		// lnd's WebSocket proxy drops the request body without reading
-		// it when it is copied to io.Discard, so hide io.Discard to make
-		// the copy read every frame.
+		// it when it is copied to io.Discard, so hide io.Discard to
+		// make the copy read every frame.
 		n, _ := io.Copy(struct{ io.Writer }{io.Discard}, r.Body)
 		forwarded <- n
 	})
