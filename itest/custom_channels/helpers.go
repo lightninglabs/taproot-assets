@@ -3319,36 +3319,17 @@ func assertForceCloseSweeps(ctx context.Context,
 		walletrpc.WitnessType_TAPROOT_HTLC_ACCEPTED_REMOTE_SUCCESS,
 	)
 
-	_, err = waitForNTxsInMempool(
-		net.Miner, 1, ccShortTimeout,
-	)
-	require.NoError(t.t, err)
-
-	// Next, we'll mine an additional block, this should allow Bob to sweep
-	// both his commitment output, and the incoming HTLC that we just
-	// settled above. We use the txid from the mined block (not from the
-	// mempool check above) because the sweeper may RBF between the two.
-	bobSweepBlocks1 := mineBlocks(t, net, 1, 1)
-
-	// At this point, we should have the next sweep transaction in the
-	// mempool: Bob's incoming HTLC sweep directly off the commitment
-	// transaction.
-	_, err = waitForNTxsInMempool(
-		net.Miner, 1, ccShortTimeout,
-	)
-	require.NoError(t.t, err)
-
-	// We'll now mine the next block, which should confirm Bob's HTLC sweep
-	// transaction.
-	bobSweepBlocks2 := mineBlocks(t, net, 1, 1)
+	// Bob now sweeps both his output on Alice's commitment and the
+	// incoming HTLC we just settled above. The sweeper can publish the two
+	// sweeps together or a block apart, so we mine the two blocks they
+	// need either way.
+	bobSweepTxids := mineSweeps(t, net, 2, 2, ccShortTimeout)
 
 	// Wait for tapd to process the confirmed sweep transactions before
-	// checking balances. We extract the txid from the mined blocks rather
-	// than from the earlier mempool checks to avoid RBF mismatches.
-	bobSweepTxHash1 := bobSweepBlocks1[0].Transactions[1].TxHash()
-	bobSweepTxHash2 := bobSweepBlocks2[0].Transactions[1].TxHash()
-	locateAssetTransfers(t.t, bob, bobSweepTxHash1)
-	locateAssetTransfers(t.t, bob, bobSweepTxHash2)
+	// checking balances.
+	for _, txid := range bobSweepTxids {
+		locateAssetTransfers(t.t, bob, txid)
+	}
 
 	t.Logf("Confirming Bob's remote HTLC success sweep")
 
