@@ -245,6 +245,13 @@ func runBackwardsCompatLifecycle(ctx context.Context,
 		"--rpclisten=127.0.0.1:%d", charliePort,
 	))
 
+	// lnd v0.22 only connects to a peer advertising simple taproot
+	// channels if it also advertises RBF cooperative close, which the
+	// lnd of the historical releases doesn't by default. Their lnd never
+	// uses RBF cooperative close for channels with a tapscript root, so
+	// enabling it leaves the asset channel's closes unchanged.
+	charlieLndArgs = append(charlieLndArgs, "--protocol.rbf-coop-close")
+
 	// Charlie runs the pinned historical binary; Dave runs the current
 	// build provided by the harness.
 	charlie := net.NewNodeWithBinary(
