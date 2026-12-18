@@ -5,7 +5,7 @@ go 1.27.5
 godebug multipathtcp=0
 
 require (
-	github.com/btcsuite/btcd v0.28.0-rc1
+	github.com/btcsuite/btcd v0.28.0
 	github.com/btcsuite/btcd/address/v2 v2.0.1
 	github.com/btcsuite/btcd/btcec/v2 v2.5.1
 	github.com/btcsuite/btcd/btcutil v1.2.0
@@ -38,12 +38,12 @@ require (
 	github.com/lightninglabs/lndclient v0.22.0-0
 	github.com/lightninglabs/neutrino/cache v1.1.4
 	github.com/lightninglabs/taproot-assets/taprpc v1.1.0
-	github.com/lightningnetwork/lnd v0.22.0-beta.internal.rc2
+	github.com/lightningnetwork/lnd v0.22.0-beta
 	github.com/lightningnetwork/lnd/cert v1.3.0
 	github.com/lightningnetwork/lnd/clock v1.2.0
 	github.com/lightningnetwork/lnd/fn/v2 v2.0.10
 	github.com/lightningnetwork/lnd/ticker v1.2.0
-	github.com/lightningnetwork/lnd/tlv v1.4.1
+	github.com/lightningnetwork/lnd/tlv v1.4.2
 	github.com/lightningnetwork/lnd/tor v1.2.1
 	github.com/ory/dockertest/v3 v3.10.0
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
@@ -232,20 +232,3 @@ replace github.com/prometheus/common => github.com/prometheus/common v0.66.1
 
 // Note this is a temporary replace and will be removed when taprpc is tagged.
 replace github.com/lightninglabs/taproot-assets/taprpc => ./taprpc
-
-// These replacements point at the repositories of lnd's internal release
-// candidate v0.22.0-beta.internal.rc2 and of the btcd and lightning-onion
-// versions it needs. rc2 requires lnd/kvdb v1.7.4, which isn't tagged in
-// either lnd repository, so lnd/kvdb points at its source in rc2's
-// commit. They must be removed for the public v0.22.0-beta.rc1.
-replace (
-	github.com/btcsuite/btcd => github.com/lightninglabs/btcd-release-test v0.28.0-rc1
-	github.com/btcsuite/btcd/btcutil/v2 => github.com/lightninglabs/btcd-release-test/btcutil/v2 v2.0.3
-	github.com/btcsuite/btcd/chaincfg/v2 => github.com/lightninglabs/btcd-release-test/chaincfg/v2 v2.0.1
-	github.com/btcsuite/btcd/psbt/v2 => github.com/lightninglabs/btcd-release-test/psbt/v2 v2.0.2
-	github.com/btcsuite/btcd/txscript/v2 => github.com/lightninglabs/btcd-release-test/txscript/v2 v2.0.2
-	github.com/btcsuite/btcd/v2transport => github.com/lightninglabs/btcd-release-test/v2transport v1.1.1
-	github.com/lightningnetwork/lightning-onion => github.com/lightninglabs/lightning-onion-release-test v1.4.1
-	github.com/lightningnetwork/lnd => github.com/lightninglabs/lnd-release-test v0.22.0-beta.internal.rc2
-	github.com/lightningnetwork/lnd/kvdb => github.com/lightninglabs/lnd-release-test/kvdb v1.7.2-0.20261217023321-64531f684608
-)

@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0
-	github.com/lightningnetwork/lnd v0.22.0-beta.internal.rc2
+	github.com/lightningnetwork/lnd v0.22.0-beta
 	google.golang.org/grpc v1.83.2
 	google.golang.org/protobuf v1.36.11
 	gopkg.in/macaroon-bakery.v2 v2.1.0
@@ -19,7 +19,7 @@ require (
 	github.com/aead/chacha20 v0.0.0-20180709150244-8b13a72661da // indirect
 	github.com/aead/siphash v1.0.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
-	github.com/btcsuite/btcd v0.28.0-rc1 // indirect
+	github.com/btcsuite/btcd v0.28.0 // indirect
 	github.com/btcsuite/btcd/address/v2 v2.0.1 // indirect
 	github.com/btcsuite/btcd/btcec/v2 v2.5.1 // indirect
 	github.com/btcsuite/btcd/btcutil/v2 v2.0.3 // indirect
@@ -107,7 +107,7 @@ require (
 	github.com/lightningnetwork/lnd/sqldb v1.1.3 // indirect
 	github.com/lightningnetwork/lnd/sqldb/v2 v2.0.0-20260504151100-6fd5b7bb27d7 // indirect
 	github.com/lightningnetwork/lnd/ticker v1.2.0 // indirect
-	github.com/lightningnetwork/lnd/tlv v1.4.1 // indirect
+	github.com/lightningnetwork/lnd/tlv v1.4.2 // indirect
 	github.com/lightningnetwork/lnd/tor v1.2.1 // indirect
 	github.com/ltcsuite/ltcd v0.0.0-20190101042124-f37f8bf35796 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
@@ -198,20 +198,3 @@ replace google.golang.org/protobuf => github.com/lightninglabs/protobuf-go-hex-d
 // The SQL backends of lnd and neutrino require the lightninglabs fork of
 // golang-migrate, which adds support for programmatic migrations.
 replace github.com/golang-migrate/migrate/v4 => github.com/lightninglabs/migrate/v4 v4.18.2-9023d66a-fork-pr-2.0.20251211093704-71c1eef09789
-
-// These replacements point at the repositories of lnd's internal release
-// candidate v0.22.0-beta.internal.rc2 and of the btcd and lightning-onion
-// versions it needs. rc2 requires lnd/kvdb v1.7.4, which isn't tagged in
-// either lnd repository, so lnd/kvdb points at its source in rc2's
-// commit. They must be removed for the public v0.22.0-beta.rc1.
-replace (
-	github.com/btcsuite/btcd => github.com/lightninglabs/btcd-release-test v0.28.0-rc1
-	github.com/btcsuite/btcd/btcutil/v2 => github.com/lightninglabs/btcd-release-test/btcutil/v2 v2.0.3
-	github.com/btcsuite/btcd/chaincfg/v2 => github.com/lightninglabs/btcd-release-test/chaincfg/v2 v2.0.1
-	github.com/btcsuite/btcd/psbt/v2 => github.com/lightninglabs/btcd-release-test/psbt/v2 v2.0.2
-	github.com/btcsuite/btcd/txscript/v2 => github.com/lightninglabs/btcd-release-test/txscript/v2 v2.0.2
-	github.com/btcsuite/btcd/v2transport => github.com/lightninglabs/btcd-release-test/v2transport v1.1.1
-	github.com/lightningnetwork/lightning-onion => github.com/lightninglabs/lightning-onion-release-test v1.4.1
-	github.com/lightningnetwork/lnd => github.com/lightninglabs/lnd-release-test v0.22.0-beta.internal.rc2
-	github.com/lightningnetwork/lnd/kvdb => github.com/lightninglabs/lnd-release-test/kvdb v1.7.2-0.20261217023321-64531f684608
-)
