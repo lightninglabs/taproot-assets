@@ -190,6 +190,12 @@ Everything related to the RFQ (Request For Quote) system, the asset's currency
 precision (decimal display) and the RFQ price oracle can be found in
 [this document](./docs/rfq-and-decimal-display.md).
 
+## Asset Ignore List
+
+How the asset ignore list works, from the ignore tuple and the delegation key
+through the supply commitment and Universe sync to proof verification, is
+described in [this document](./docs/asset-ignore-list.md).
+
 ## Bug Reports and Feature Requests
 
 Please use the [GitHub issue tracker](https://github.com/lightninglabs/taproot-assets/issues)
