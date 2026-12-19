@@ -117,6 +117,13 @@ type BaseMultiverseStore interface {
 	QueryMultiverseLeaves(ctx context.Context,
 		arg QueryMultiverseLeaves) ([]MultiverseLeaf, error)
 
+	// QueryMultiverseLeafByKey returns the universe root committed to by
+	// the multiverse leaf with the given key in the given multiverse
+	// namespace, using the index on the leaf's key.
+	QueryMultiverseLeafByKey(ctx context.Context,
+		arg sqlc.QueryMultiverseLeafByKeyParams) (
+		[]sqlc.QueryMultiverseLeafByKeyRow, error)
+
 	// FetchMultiverseRoot returns the root of the multiverse tree for a
 	// given target namespace (proof type in this case).
 	FetchMultiverseRoot(ctx context.Context,

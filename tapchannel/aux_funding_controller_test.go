@@ -102,6 +102,9 @@ func randFundingProof(t *testing.T) proof.Proof {
 		block, 0, FundingOutputIndex,
 	)
 
+	// Funding output assets carry the funding script key.
+	p.Asset.ScriptKey = testFundingScriptKey(t, p.Asset.ID(), false)
+
 	// Funding output assets never carry time locks; a randomized lock
 	// would trip the structural checks before the property under test.
 	p.Asset.LockTime = 0
@@ -299,6 +302,12 @@ func TestValidateFundingProofs(t *testing.T) {
 		// challenge witness carried by the random test proofs).
 		suffix1 := randFundingProof(t)
 		suffix2 := randFundingProof(t)
+		suffix1.Asset.ScriptKey = testFundingScriptKey(
+			t, suffix1.Asset.ID(), true,
+		)
+		suffix2.Asset.ScriptKey = testFundingScriptKey(
+			t, suffix2.Asset.ID(), true,
+		)
 		sharedOutpoint := test.RandOp(t)
 		suffix1.Asset.PrevWitnesses[0].PrevID = &asset.PrevID{
 			OutPoint:  sharedOutpoint,
@@ -822,4 +831,35 @@ func TestFundingControllerStop(t *testing.T) {
 
 	// A second stop must be a no-op instead of a double close.
 	require.NoError(t, f.Stop())
+}
+
+// TestFundingMsgQueueBounded ensures that the backlog of peer messages that
+// wait for the funding controller's event loop stays bounded, however many
+// messages a peer sends.
+func TestFundingMsgQueueBounded(t *testing.T) {
+	t.Parallel()
+
+	// The event loop isn't started, so no message is consumed.
+	f := NewFundingController(FundingControllerCfg{
+		ErrReporter: noopErrReporter{},
+	})
+	t.Cleanup(f.msgQueue.Stop)
+
+	ctx := context.Background()
+	peer := *test.RandPubKey(t)
+	pid := funding.PendingChanID{7}
+
+	numMsgs := fn.DefaultQueueSize + 2*maxPendingPeerMsgs
+	for i := 0; i < numMsgs; i++ {
+		require.True(t, f.SendMessage(ctx, msgmux.PeerMsg{
+			PeerPub: peer,
+			Message: cmsg.NewAssetFundingCreated(pid, nil),
+		}))
+	}
+
+	// Once the queue has taken in the last message, the backlog holds
+	// exactly as many messages as the cap allows.
+	require.Eventually(t, func() bool {
+		return f.msgQueue.OverflowLen() == maxPendingPeerMsgs
+	}, 5*time.Second, 10*time.Millisecond)
 }

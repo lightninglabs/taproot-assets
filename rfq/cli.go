@@ -20,9 +20,9 @@ const (
 //
 // nolint: lll
 type CliConfig struct {
-	PriceOracleAddress string `long:"priceoracleaddress" description:"Price oracle gRPC server address (rfqrpc://<hostname>:<port>). To use the integrated mock, use the following value: use_mock_price_oracle_service_promise_to_not_use_on_mainnet"`
+	PriceOracleAddress string `long:"priceoracleaddress" description:"DEPRECATED: a future release will price RFQ trades only through a portfolio pilot (see portfoliopilotaddress). Price oracle gRPC server address (rfqrpc://<hostname>:<port>), used by the built-in portfolio pilot. To use the integrated mock, use the following value: use_mock_price_oracle_service_promise_to_not_use_on_mainnet"`
 
-	PriceOracleMacaroonPath string `long:"priceoraclemacaroonpath" description:"Path to the macaroon to use when connecting to the price oracle gRPC server."`
+	PriceOracleMacaroonPath string `long:"priceoraclemacaroonpath" description:"DEPRECATED along with priceoracleaddress. Path to the macaroon to use when connecting to the price oracle gRPC server."`
 
 	// PortfolioPilotAddress is the portfolio pilot gRPC server address.
 	PortfolioPilotAddress string `long:"portfoliopilotaddress" description:"Portfolio pilot gRPC server address (portfoliopilotrpc://<hostname>:<port>)"`
@@ -35,18 +35,18 @@ type CliConfig struct {
 
 	SendPriceHint bool `long:"sendpricehint" description:"Send a price hint from the local price oracle to the RFQ peer when requesting a quote. For privacy reasons, this should only be turned on for self-hosted or trusted price oracles."`
 
-	PriceOracleSendPeerId bool `long:"priceoraclesendpeerid" description:"Send the peer ID (public key of the peer) to the price oracle when requesting a price rate. For privacy reasons, this should only be turned on for self-hosted or trusted price oracles."`
+	PriceOracleSendPeerId bool `long:"priceoraclesendpeerid" description:"DEPRECATED along with priceoracleaddress. Send the peer ID (public key of the peer) to the price oracle when requesting a price rate. For privacy reasons, this should only be turned on for self-hosted or trusted price oracles."`
 
-	PriceOracleDisableNodeId bool `long:"priceoracledisablenodeid" description:"Disable sending the local node's public key to the price oracle when requesting a price rate. By default, the node's identity is sent to allow the oracle to provide more accurate quotes."`
+	PriceOracleDisableNodeId bool `long:"priceoracledisablenodeid" description:"DEPRECATED along with priceoracleaddress. Disable sending the local node's public key to the price oracle when requesting a price rate. By default, the node's identity is sent to allow the oracle to provide more accurate quotes."`
 
 	AcceptPriceDeviationPpm uint64 `long:"acceptpricedeviationppm" description:"The default price deviation in parts per million that is accepted by the RFQ negotiator"`
 
 	SkipQuoteAcceptVerify bool `long:"skipquoteacceptverify" description:"Skip verification of quote accept messages returned by RFQ peer"`
 
-	MockOracleAssetsPerBTC uint64 `long:"mockoracleassetsperbtc" description:"Mock price oracle static asset units per BTC rate (for example number of USD cents per BTC if one asset unit represents a USD cent); whole numbers only, use either this or mockoraclesatsperasset depending on required precision"`
+	MockOracleAssetsPerBTC uint64 `long:"mockoracleassetsperbtc" description:"DEPRECATED along with priceoracleaddress. Mock price oracle static asset units per BTC rate (for example number of USD cents per BTC if one asset unit represents a USD cent); whole numbers only, use either this or mockoraclesatsperasset depending on required precision"`
 
 	// TODO(ffranr): Remove in favour of MockOracleAssetsPerBTC.
-	MockOracleSatsPerAsset uint64 `long:"mockoraclesatsperasset" description:"Mock price oracle static satoshis per asset unit rate (for example number of satoshis to pay for one USD cent if one asset unit represents a USD cent); whole numbers only, use either this or mockoracleassetsperbtc depending on required precision"`
+	MockOracleSatsPerAsset uint64 `long:"mockoraclesatsperasset" description:"DEPRECATED along with priceoracleaddress. Mock price oracle static satoshis per asset unit rate (for example number of satoshis to pay for one USD cent if one asset unit represents a USD cent); whole numbers only, use either this or mockoracleassetsperbtc depending on required precision"`
 }
 
 // Validate returns an error if the configuration is invalid.

@@ -110,11 +110,14 @@ func TestCoinSelector(t *testing.T) {
 	)
 	require.ErrorIs(t, err, ErrMatchingAssetsNotFound)
 
-	// Both the list and delete signals should have been sent.
+	// Both the list and delete signals should have been sent. The paged
+	// listing couldn't cover the target, so it was repeated unbounded.
 	_, err = fn.RecvOrTimeout(coinLister.deleteSignals, timeout)
 	require.NoError(t, err)
-	_, err = fn.RecvOrTimeout(coinLister.listSignals, timeout)
-	require.NoError(t, err)
+	for i := 0; i < 2; i++ {
+		_, err = fn.RecvOrTimeout(coinLister.listSignals, timeout)
+		require.NoError(t, err)
+	}
 
 	// But because of the error we shouldn't have leased any coins.
 	_, err = fn.RecvOrTimeout(coinLister.listSignals, timeout)
@@ -141,8 +144,10 @@ func TestCoinSelector(t *testing.T) {
 	require.ErrorIs(t, err, ErrMatchingAssetsNotFound)
 	_, err = fn.RecvOrTimeout(coinLister.deleteSignals, timeout)
 	require.NoError(t, err)
-	_, err = fn.RecvOrTimeout(coinLister.listSignals, timeout)
-	require.NoError(t, err)
+	for i := 0; i < 2; i++ {
+		_, err = fn.RecvOrTimeout(coinLister.listSignals, timeout)
+		require.NoError(t, err)
+	}
 
 	selected, err := coinSelect.SelectCoins(
 		ctxb, CommitmentConstraints{MinAmt: 1}, PreferMaxAmount,
@@ -663,6 +668,39 @@ func TestCoinSelectionPagingSkip(t *testing.T) {
 		sum += c.Asset.Amount
 	}
 	require.GreaterOrEqual(t, sum, uint64(pageSize+5))
+}
+
+// TestCoinSelectionShortFirstPage tests that a first page the lister returns
+// short, as it does when it skips coins it can't list, doesn't hide the coins
+// that follow it.
+func TestCoinSelectionShortFirstPage(t *testing.T) {
+	t.Parallel()
+
+	// The first page is short, which ends the paged listing, but the coin
+	// that would have been on the next page is still there.
+	shortPage := []*AnchoredCommitment{
+		newTestCommitment(t, 1, commitment.TapCommitmentV1),
+	}
+	nextPage := []*AnchoredCommitment{
+		newTestCommitment(t, 10, commitment.TapCommitmentV1),
+	}
+
+	coinLister := &scriptedCoinLister{
+		pages: [][]*AnchoredCommitment{shortPage, nextPage},
+	}
+	coinSelect := NewCoinSelect(coinLister)
+
+	// The target can only be covered with the coin after the short page,
+	// which the unbounded listing that follows the paged one must surface.
+	selected, err := coinSelect.SelectCoins(
+		context.Background(), CommitmentConstraints{MinAmt: 5},
+		PreferMaxAmount, commitment.TapCommitmentV1,
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, coinLister.callCount)
+	require.Equal(t, 1, coinLister.unboundedCalls)
+	require.Len(t, selected, 1)
+	require.EqualValues(t, 10, selected[0].Asset.Amount)
 }
 
 // TestCoinSelectionListError tests that an unexpected listing error aborts the

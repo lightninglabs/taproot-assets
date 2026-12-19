@@ -130,14 +130,17 @@ func testSQLAuxCloseStoreRoundTrip(t *testing.T, stxoFeatures STXOFeatures) {
 	}
 
 	require.NoError(t, store.Put(
-		ctx, chanPoint, &persistedChanClose{closeInfo: original},
+		ctx, chanPoint, &persistedChanClose{
+			closeInfos: []*persistedCloseInfo{original},
+		},
 	))
 
 	got, err := store.Get(ctx, chanPoint)
 	require.NoError(t, err)
 	require.Nil(t, got.shutdownMsg)
 
-	requirePersistedCloseInfoEqual(t, original, got.closeInfo)
+	require.Len(t, got.closeInfos, 1)
+	requirePersistedCloseInfoEqual(t, original, got.closeInfos[0])
 
 	// Sanity: Delete removes the entry and subsequent Get returns
 	// ErrNoAuxCloseInfo.
@@ -273,26 +276,44 @@ func TestSQLAuxCloseStoreChanClose(t *testing.T) {
 	got, err := store.Get(ctx, chanPoint)
 	require.NoError(t, err)
 	requireShutdownMsgEqual(t, shutdownMsg, got.shutdownMsg)
-	require.Nil(t, got.closeInfo)
+	require.Empty(t, got.closeInfos)
 
-	// The close info added to them.
-	closeInfo := newTestCloseInfo(t, 100, STXOFeatures{STXO: true})
+	// The close infos added to them, one per close transaction signed.
+	closeInfos := []*persistedCloseInfo{
+		newTestCloseInfo(t, 100, STXOFeatures{STXO: true}),
+		newTestCloseInfo(t, 200, STXOFeatures{}),
+	}
 	require.NoError(t, store.Put(ctx, chanPoint, &persistedChanClose{
 		shutdownMsg: shutdownMsg,
-		closeInfo:   closeInfo,
+		closeInfos:  closeInfos,
 	}))
 
 	got, err = store.Get(ctx, chanPoint)
 	require.NoError(t, err)
 	requireShutdownMsgEqual(t, shutdownMsg, got.shutdownMsg)
-	requirePersistedCloseInfoEqual(t, closeInfo, got.closeInfo)
+	require.Len(t, got.closeInfos, len(closeInfos))
+	for i := range closeInfos {
+		requirePersistedCloseInfoEqual(
+			t, closeInfos[i], got.closeInfos[i],
+		)
+	}
+
+	// More infos than are kept are refused.
+	tooMany := make([]*persistedCloseInfo, maxCloseInfoCount+1)
+	for i := range tooMany {
+		tooMany[i] = closeInfos[0]
+	}
+	err = store.Put(ctx, chanPoint, &persistedChanClose{
+		closeInfos: tooMany,
+	})
+	require.ErrorContains(t, err, "exceeds cap")
 
 	// An empty state round-trips as well.
 	require.NoError(t, store.Put(ctx, chanPoint, &persistedChanClose{}))
 	got, err = store.Get(ctx, chanPoint)
 	require.NoError(t, err)
 	require.Nil(t, got.shutdownMsg)
-	require.Nil(t, got.closeInfo)
+	require.Empty(t, got.closeInfos)
 }
 
 // TestSQLAuxCloseStoreLegacyFormats verifies that blobs written in the
@@ -368,9 +389,69 @@ func TestSQLAuxCloseStoreLegacyFormats(t *testing.T) {
 			got, err := store.Get(ctx, chanPoint)
 			require.NoError(t, err)
 			require.Nil(t, got.shutdownMsg)
-			requirePersistedCloseInfoEqual(t, legacy, got.closeInfo)
+			require.Len(t, got.closeInfos, 1)
+			requirePersistedCloseInfoEqual(
+				t, legacy, got.closeInfos[0],
+			)
 		})
 	}
+
+	// Version 5 holds the shutdown records and a single close info
+	// behind a flag.
+	t.Run("version 5", func(t *testing.T) {
+		blobs := newMemBlobStore()
+		store := NewSQLAuxCloseStore(blobs, errBlobMissing)
+		ctx := context.Background()
+		chanPoint := wire.OutPoint{Index: 4}
+
+		shutdownMsg := newTestShutdownMsg(t)
+		single := newTestCloseInfo(t, 1234, STXOFeatures{
+			STXO:        true,
+			SplitTreeV1: true,
+		})
+
+		var buf bytes.Buffer
+		err := binary.Write(
+			&buf, binary.BigEndian, closeInfoFormatVersionOneInfo,
+		)
+		require.NoError(t, err)
+		require.NoError(t, writeFlag(&buf, true))
+		var msgBuf bytes.Buffer
+		require.NoError(t, shutdownMsg.Encode(&msgBuf))
+		err = binary.Write(
+			&buf, binary.BigEndian, uint32(msgBuf.Len()),
+		)
+		require.NoError(t, err)
+		buf.Write(msgBuf.Bytes())
+		require.NoError(t, writeFlag(&buf, true))
+		require.NoError(t, encodeCloseInfo(&buf, single))
+		require.NoError(t, blobs.PutAuxCloseBlob(
+			ctx, chanPoint, buf.Bytes(),
+		))
+
+		got, err := store.Get(ctx, chanPoint)
+		require.NoError(t, err)
+		requireShutdownMsgEqual(t, shutdownMsg, got.shutdownMsg)
+		require.Len(t, got.closeInfos, 1)
+		requirePersistedCloseInfoEqual(t, single, got.closeInfos[0])
+
+		// Without the close info, the records alone.
+		buf.Reset()
+		err = binary.Write(
+			&buf, binary.BigEndian, closeInfoFormatVersionOneInfo,
+		)
+		require.NoError(t, err)
+		require.NoError(t, writeFlag(&buf, false))
+		require.NoError(t, writeFlag(&buf, false))
+		require.NoError(t, blobs.PutAuxCloseBlob(
+			ctx, chanPoint, buf.Bytes(),
+		))
+
+		got, err = store.Get(ctx, chanPoint)
+		require.NoError(t, err)
+		require.Nil(t, got.shutdownMsg)
+		require.Empty(t, got.closeInfos)
+	})
 
 	// An unknown version is rejected.
 	blobs := newMemBlobStore()

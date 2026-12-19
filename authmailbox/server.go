@@ -25,6 +25,9 @@ import (
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"golang.org/x/exp/maps"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -55,6 +58,13 @@ const (
 	// persisted in MsgStore before being published, so an
 	// evicted subscriber recovers via replay on reconnect.
 	maxSubscriberOverflow = 64
+
+	// maxMessagesResponseSize is the maximum total marshaled size, in
+	// bytes, of the messages sent to a receiving client in a single
+	// response. Larger sets of messages are split across multiple
+	// responses, so that each one stays well below the 4 MiB that gRPC
+	// clients accept by default.
+	maxMessagesResponseSize = 1024 * 1024
 )
 
 // ServerConfig is the configuration struct for the mailbox server. It contains
@@ -103,6 +113,9 @@ type Server struct {
 	stopOnce  sync.Once
 
 	cfg *ServerConfig
+
+	// ready is set once Start has configured the server.
+	ready atomic.Bool
 
 	nextStreamID atomic.Uint64
 
@@ -154,9 +167,27 @@ func (s *Server) Start(cfg *ServerConfig) error {
 				s.cleanupLoop()
 			}()
 		}
+
+		s.ready.Store(true)
 	})
 
 	return startErr
+}
+
+// CheckReady returns an Unavailable error until Start has configured the
+// server. In litd's integrated mode the mailbox service is registered on lnd's
+// gRPC server, and reachable without a macaroon when public access is enabled,
+// before Start runs; gating the service on this check refuses calls that
+// would otherwise reach a handler without its config.
+func (s *Server) CheckReady() error {
+	if s.ready.Load() {
+		return nil
+	}
+
+	return status.Error(
+		codes.Unavailable,
+		"the mailbox server is not ready to accept requests",
+	)
 }
 
 // RegisterWithGrpcServer registers the rpcServer with the passed root gRPC
@@ -430,7 +461,6 @@ func (s *Server) handleStream(ctx context.Context,
 		// Authentication was successful, we can now start sending
 		// messages to the client.
 		case <-stream.authSuccessChan:
-			stream.isAuthenticated.Store(true)
 			// authSuccessChan fires once per stream.
 			//nolint:fatcontext
 			ctx = btclog.WithCtx(ctx, btclog.Hex(
@@ -486,13 +516,7 @@ func (s *Server) handleStream(ctx context.Context,
 
 			rpcMsgs := fn.Map(msgs, MarshalMessage)
 
-			err := grpcStream.Send(&toClientMsg{
-				ResponseType: &respTypeMessages{
-					Messages: &mboxrpc.MailboxMessages{
-						Messages: rpcMsgs,
-					},
-				},
-			})
+			err := sendMessages(grpcStream, rpcMsgs)
 			if err != nil {
 				return fmt.Errorf("unable to send message: %w",
 					err)
@@ -531,6 +555,41 @@ func (s *Server) handleStream(ctx context.Context,
 	}
 }
 
+// sendMessages sends the given messages to the client in order, split across
+// as many responses as needed to keep the messages of each response within
+// maxMessagesResponseSize. Every response carries at least one message, so a
+// single message exceeding the budget is sent on its own.
+func sendMessages(grpcStream serverStream,
+	msgs []*mboxrpc.MailboxMessage) error {
+
+	for len(msgs) > 0 {
+		n, size := 1, proto.Size(msgs[0])
+		for n < len(msgs) {
+			size += proto.Size(msgs[n])
+			if size > maxMessagesResponseSize {
+				break
+			}
+
+			n++
+		}
+
+		err := grpcStream.Send(&toClientMsg{
+			ResponseType: &respTypeMessages{
+				Messages: &mboxrpc.MailboxMessages{
+					Messages: msgs[:n],
+				},
+			},
+		})
+		if err != nil {
+			return err
+		}
+
+		msgs = msgs[n:]
+	}
+
+	return nil
+}
+
 // disconnectClient removes a client from the list of connected clients and
 // aborts the communication channel. This is called when the client
 // disconnects or when the server is shutting down.
@@ -538,16 +597,23 @@ func (s *Server) disconnectClient(stream *mailboxStream) error {
 	s.connectedStreamsMtx.Lock()
 	defer s.connectedStreamsMtx.Unlock()
 
-	_, ok := s.connectedStreams[stream.streamID]
-	if !ok {
-		// Already removed (e.g. by slow-subscriber eviction).
-		return nil
+	// The stream may already have been removed (e.g. by slow-subscriber
+	// eviction), in which case there's nothing left to abort.
+	if _, ok := s.connectedStreams[stream.streamID]; ok {
+		delete(s.connectedStreams, stream.streamID)
+		stream.abort()
 	}
 
-	delete(s.connectedStreams, stream.streamID)
-	stream.abort()
+	// The stream owns its event receiver from its creation on, but only
+	// registers it as a subscriber once the client has authenticated. So
+	// we stop it in any case, which is a no-op if it's already stopped.
+	s.msgEventsSubsMtx.Lock()
+	defer s.msgEventsSubsMtx.Unlock()
 
-	return s.RemoveSubscriber(stream.msgReceiver)
+	stream.msgReceiver.Stop()
+	delete(s.msgEventsSubs, stream.msgReceiver.ID())
+
+	return nil
 }
 
 // readIncomingStream reads incoming messages on a bidirectional stream and
@@ -692,6 +758,12 @@ func handleAuthMessage(ctx context.Context, signer lndclient.SignerClient,
 			return fmt.Errorf("signature not valid for public "+
 				"key %x", pubKey[:])
 		}
+
+		// Mark the stream as authenticated synchronously, before
+		// signaling handleStream. Otherwise a pipelined Init message
+		// could overwrite the receiver ID and filter before
+		// handleStream processes the auth success signal.
+		stream.isAuthenticated.Store(true)
 
 		// Signal handleStream to complete registration
 		// and send AuthSuccess to the client.

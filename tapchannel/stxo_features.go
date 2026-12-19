@@ -54,6 +54,18 @@ func CommitmentSTXOFeatures(commitment *cmsg.Commitment) STXOFeatures {
 	}
 }
 
+// Union returns the features that are set in either of the two sets. Spender
+// leaves presuppose STXOs.
+func (f STXOFeatures) Union(other STXOFeatures) STXOFeatures {
+	stxo := f.STXO || other.STXO
+
+	return STXOFeatures{
+		STXO:        stxo,
+		Spender:     stxo && (f.Spender || other.Spender),
+		SplitTreeV1: f.SplitTreeV1 || other.SplitTreeV1,
+	}
+}
+
 // SplitTreeVersion returns the branch version of the split commitment trees.
 func (f STXOFeatures) SplitTreeVersion() mssmt.BranchVersion {
 	if f.SplitTreeV1 {

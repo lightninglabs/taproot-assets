@@ -8,7 +8,6 @@ import (
 	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/mssmt"
 	"github.com/lightninglabs/taproot-assets/taprpc"
-	"github.com/lightninglabs/taproot-assets/taprpc/universerpc"
 	unirpc "github.com/lightninglabs/taproot-assets/taprpc/universerpc"
 	"github.com/lightninglabs/taproot-assets/taptls"
 	"github.com/lightninglabs/taproot-assets/universe"
@@ -61,24 +60,37 @@ func NewRpcUniverseDiff(tlsPolicy taptls.Policy,
 	}, nil
 }
 
-func unmarshalMerkleSumNode(root *unirpc.MerkleSumNode) mssmt.Node {
+func unmarshalMerkleSumNode(root *unirpc.MerkleSumNode) (mssmt.Node, error) {
+	if root == nil {
+		return nil, fmt.Errorf("mssmt root must be set")
+	}
+
 	var nodeHash mssmt.NodeHash
 	copy(nodeHash[:], root.RootHash)
 
-	return mssmt.NewComputedBranch(nodeHash, uint64(root.RootSum))
+	return mssmt.NewComputedBranch(nodeHash, uint64(root.RootSum)), nil
 }
 
 func unmarshalUniverseRoot(
 	root *unirpc.UniverseRoot) (universe.Root, error) {
+
+	if root == nil {
+		return universe.Root{}, fmt.Errorf("universe root must be set")
+	}
 
 	id, err := UnmarshalUniID(root.Id)
 	if err != nil {
 		return universe.Root{}, err
 	}
 
+	node, err := unmarshalMerkleSumNode(root.MssmtRoot)
+	if err != nil {
+		return universe.Root{}, err
+	}
+
 	return universe.Root{
 		ID:   id,
-		Node: unmarshalMerkleSumNode(root.MssmtRoot),
+		Node: node,
 	}, nil
 }
 
@@ -87,15 +99,12 @@ func unmarshalUniverseRoots(
 
 	uniRoots := make([]universe.Root, 0, len(roots))
 	for _, root := range roots {
-		id, err := UnmarshalUniID(root.Id)
+		uniRoot, err := unmarshalUniverseRoot(root)
 		if err != nil {
 			return nil, err
 		}
 
-		uniRoots = append(uniRoots, universe.Root{
-			ID:   id,
-			Node: unmarshalMerkleSumNode(root.MssmtRoot),
-		})
+		uniRoots = append(uniRoots, uniRoot)
 	}
 
 	return uniRoots, nil
@@ -131,7 +140,7 @@ func (r *RpcUniverseDiff) RootNode(ctx context.Context,
 	if err != nil {
 		return universe.Root{}, err
 	}
-	rootReq := &universerpc.AssetRootQuery{
+	rootReq := &unirpc.AssetRootQuery{
 		Id: uniID,
 	}
 
@@ -251,7 +260,7 @@ func (r *RpcUniverseDiff) FetchProofLeaf(ctx context.Context,
 		return nil, err
 	}
 
-	uProofs, err := r.conn.QueryProof(ctx, &universerpc.UniverseKey{
+	uProofs, err := r.conn.QueryProof(ctx, &unirpc.UniverseKey{
 		Id:      uniID,
 		LeafKey: marshalLeafKey(key),
 	})
@@ -301,7 +310,7 @@ func (r *RpcUniverseDiff) FetchProofLeaf(ctx context.Context,
 func (r *RpcUniverseDiff) SyncDelta(ctx context.Context, sinceSeq uint64,
 	pageSize int32) (*universe.DeltaPage, error) {
 
-	resp, err := r.conn.SyncDelta(ctx, &universerpc.SyncDeltaRequest{
+	resp, err := r.conn.SyncDelta(ctx, &unirpc.SyncDeltaRequest{
 		SinceSeq:    sinceSeq,
 		PageSize:    pageSize,
 		TreeVersion: universe.TreeVersion,

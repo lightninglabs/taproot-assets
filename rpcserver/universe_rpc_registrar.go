@@ -64,6 +64,13 @@ func unmarshalIssuanceProof(uniKey *unirpc.UniverseKey,
 		return nil, err
 	}
 
+	uniRoot, err := unmarshalMerkleSumNode(
+		proofResp.GetUniverseRoot().GetMssmtRoot(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("universe root: %w", err)
+	}
+
 	assetLeaf, err := unmarshalAssetLeaf(proofResp.AssetLeaf)
 	if err != nil {
 		return nil, err
@@ -83,13 +90,8 @@ func unmarshalIssuanceProof(uniKey *unirpc.UniverseKey,
 	}
 
 	return &universe.Proof{
-		LeafKey: leafKey,
-		UniverseRoot: mssmt.NewComputedBranch(
-			fn.ToArray[mssmt.NodeHash](
-				proofResp.UniverseRoot.MssmtRoot.RootHash,
-			),
-			uint64(proofResp.UniverseRoot.MssmtRoot.RootSum),
-		),
+		LeafKey:                leafKey,
+		UniverseRoot:           uniRoot,
 		UniverseInclusionProof: inclusionProof,
 		Leaf:                   assetLeaf,
 	}, nil

@@ -560,7 +560,10 @@ func TestRESTWebSocketReadLimit(t *testing.T) {
 	backend := http.HandlerFunc(func(_ http.ResponseWriter,
 		r *http.Request) {
 
-		n, _ := io.Copy(io.Discard, r.Body)
+		// lnd's WebSocket proxy drops the request body without reading
+		// it when it is copied to io.Discard, so hide io.Discard to
+		// make the copy read every frame.
+		n, _ := io.Copy(struct{ io.Writer }{io.Discard}, r.Body)
 		forwarded <- n
 	})
 	server := httptest.NewServer(newRESTHandler(backend, 0, 0))

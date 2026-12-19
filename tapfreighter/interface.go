@@ -187,11 +187,12 @@ type CoinLister interface {
 	// If coin selection cannot be completed, then ErrMatchingAssetsNotFound
 	// should be returned.
 	//
-	// A listing bounded by CoinLimit must return fewer coins than the limit
-	// only when the eligible coins are exhausted, since that is how the
-	// caller learns that paging is done. An implementation that drops coins
-	// after querying them would make a bounded listing look exhausted while
-	// coins remain.
+	// A listing bounded by CoinLimit that returns fewer coins than the
+	// limit ends the caller's paging, as it normally means that the
+	// eligible coins are exhausted. An implementation may skip coins it
+	// can't list, which leaves such a page short while coins remain. The
+	// caller therefore repeats a paged listing that can't cover its target
+	// unbounded.
 	ListEligibleCoins(context.Context,
 		CommitmentConstraints) ([]*AnchoredCommitment, error)
 

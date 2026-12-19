@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/lightninglabs/taproot-assets/asset"
 	"github.com/lightninglabs/taproot-assets/proof"
 	"github.com/lightninglabs/taproot-assets/tapfreighter"
+	"github.com/lightninglabs/taproot-assets/tappsbt"
 	"github.com/lightninglabs/taproot-assets/taprpc"
+	wrpc "github.com/lightninglabs/taproot-assets/taprpc/assetwalletrpc"
 	"github.com/lightninglabs/taproot-assets/taprpc/mintrpc"
 	"github.com/lightningnetwork/lnd/lntest/wait"
 	"github.com/stretchr/testify/require"
@@ -935,4 +939,148 @@ func testAddressV2ImportFailsWithoutCourier(t *harnessTest) {
 	_, err = tapd.GetInfo(infoCtx, &taprpc.GetInfoRequest{})
 	require.NoError(t.t, err)
 	t.Logf("Tapd is still up and running")
+}
+
+// testAddressV2UndisclosedAsset makes sure a V2 address receive whose anchor
+// output also commits to an asset the sender does not disclose is refused. A
+// wallet must re-anchor every asset of an output it spends, so it could never
+// spend that output.
+func testAddressV2UndisclosedAsset(t *harnessTest) {
+	ctx := context.Background()
+	miner := t.lndHarness.Miner()
+
+	// The sender pays with the first asset and hides the second one in
+	// the receiver's anchor output. Separate batches keep the two assets
+	// in separate anchors.
+	paid := MintAssetsConfirmBatch(
+		t.t, miner, t.tapd,
+		[]*mintrpc.MintAssetRequest{simpleAssets[0]},
+	)[0]
+	hidden := MintAssetsConfirmBatch(
+		t.t, miner, t.tapd,
+		[]*mintrpc.MintAssetRequest{simpleAssets[1]},
+	)[0]
+
+	var hiddenID asset.ID
+	copy(hiddenID[:], hidden.AssetGenesis.AssetId)
+
+	bobLnd := t.lndHarness.NewNodeWithCoins("Bob", nil)
+	bobTapd := setupTapdHarness(t.t, t, bobLnd, t.universeServer)
+	defer func() {
+		require.NoError(t.t, bobTapd.stop(!*noDelete))
+	}()
+
+	newAddr := func(tapd *tapdHarness) *taprpc.Addr {
+		addr, err := tapd.NewAddr(ctx, &taprpc.NewAddrRequest{
+			AssetId:        paid.AssetGenesis.AssetId,
+			AddressVersion: addrV2,
+		})
+		require.NoError(t.t, err)
+
+		return addr
+	}
+
+	// Bob first receives a regular payment.
+	const firstAmt, secondAmt, returnAmt = 1000, 2000, 100
+	sendAsset(t, t.tapd, withAddV2Receiver(firstAmt, newAddr(bobTapd)))
+	MineBlocks(t.t, miner, 1, 1)
+	AssertAddrEventByStatus(t.t, bobTapd, statusCompleted, 1)
+	AssertBalanceByID(t.t, bobTapd, paid.AssetGenesis.AssetId, firstAmt)
+
+	// The second payment shares its anchor output with the hidden asset.
+	secondAddr, events := NewAddrWithEventStream(
+		t.t, bobTapd, &taprpc.NewAddrRequest{
+			AssetId:        paid.AssetGenesis.AssetId,
+			AddressVersion: addrV2,
+		},
+	)
+	template := &wrpc.TxTemplate{
+		AddressesWithAmounts: []*taprpc.AddressWithAmount{{
+			TapAddr: secondAddr.Encoded,
+			Amount:  secondAmt,
+		}},
+	}
+	fundResp, err := t.tapd.FundVirtualPsbt(
+		ctx, &wrpc.FundVirtualPsbtRequest{
+			Template: &wrpc.FundVirtualPsbtRequest_Raw{
+				Raw: template,
+			},
+		},
+	)
+	require.NoError(t.t, err)
+	paidPkt, err := tappsbt.Decode(fundResp.FundedPsbt)
+	require.NoError(t.t, err)
+
+	var bobOut *tappsbt.VOutput
+	for _, vOut := range paidPkt.Outputs {
+		if vOut.Address != nil {
+			bobOut = vOut
+		}
+	}
+	require.NotNil(t.t, bobOut)
+
+	scriptKey, internalKey := DeriveKeys(t.t, t.tapd)
+	hiddenPkt := tappsbt.ForInteractiveSend(
+		hiddenID, hidden.Amount, scriptKey, 0, 0,
+		bobOut.AnchorOutputIndex, internalKey, asset.V0, chainParams,
+	)
+	hiddenFund := fundPacket(t, t.tapd, hiddenPkt)
+	hiddenPkt, err = tappsbt.Decode(hiddenFund.FundedPsbt)
+	require.NoError(t.t, err)
+	require.Len(t.t, hiddenPkt.Outputs, 1)
+
+	hiddenOut := hiddenPkt.Outputs[0]
+	hiddenOut.AnchorOutputIndex = bobOut.AnchorOutputIndex
+	hiddenOut.AnchorOutputInternalKey = bobOut.AnchorOutputInternalKey
+	hiddenOut.AnchorOutputBip32Derivation =
+		bobOut.AnchorOutputBip32Derivation
+	hiddenOut.AnchorOutputTaprootBip32Derivation =
+		bobOut.AnchorOutputTaprootBip32Derivation
+	hiddenOut.AnchorOutputTapscriptSibling =
+		bobOut.AnchorOutputTapscriptSibling
+
+	var signed [][]byte
+	for _, vPkt := range []*tappsbt.VPacket{paidPkt, hiddenPkt} {
+		signedPkt := signVirtualPacket(t.t, t.tapd, vPkt)
+		rawPkt, err := tappsbt.Encode(signedPkt)
+		require.NoError(t.t, err)
+
+		signed = append(signed, rawPkt)
+	}
+
+	_, err = t.tapd.AnchorVirtualPsbts(ctx, &wrpc.AnchorVirtualPsbtsRequest{
+		VirtualPsbts: signed,
+	})
+	require.NoError(t.t, err)
+	MineBlocks(t.t, miner, 1, 1)
+
+	// Bob refuses the second payment.
+	time.AfterFunc(defaultWaitTimeout, events.Cancel)
+	for {
+		event, err := events.Recv()
+		require.NoError(t.t, err)
+		require.NotEqual(t.t, statusCompleted, event.Status)
+
+		if strings.Contains(event.Error, "proofs do not disclose") {
+			break
+		}
+	}
+	events.Cancel()
+
+	AssertAddrEventByStatus(t.t, bobTapd, statusCompleted, 1)
+	AssertBalanceByID(t.t, bobTapd, paid.AssetGenesis.AssetId, firstAmt)
+
+	// His first coin stays spendable.
+	_, err = bobTapd.SendAsset(ctx, &taprpc.SendAssetRequest{
+		AddressesWithAmounts: []*taprpc.AddressWithAmount{{
+			TapAddr: newAddr(t.tapd).Encoded,
+			Amount:  returnAmt,
+		}},
+	})
+	require.NoError(t.t, err)
+
+	MineBlocks(t.t, miner, 1, 1)
+	AssertBalanceByID(
+		t.t, bobTapd, paid.AssetGenesis.AssetId, firstAmt-returnAmt,
+	)
 }

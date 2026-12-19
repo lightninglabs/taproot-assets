@@ -296,24 +296,23 @@ func (r *RPCServer) Stop() error {
 func (r *RPCServer) RegisterWithGrpcServer(
 	registrar grpc.ServiceRegistrar) error {
 
-	// Register the main RPC server.
-	taprpc.RegisterTaprootAssetsServer(registrar, r)
-	wrpc.RegisterAssetWalletServer(registrar, r)
-	mintrpc.RegisterMintServer(registrar, r)
-	rfqrpc.RegisterRfqServer(registrar, r)
-	tchrpc.RegisterTaprootAssetChannelsServer(registrar, r)
-
-	// The Universe service is reachable without a macaroon when public
-	// access is enabled, and in litd's integrated mode it is registered
-	// directly onto lnd's gRPC server. That means a Universe call can land
+	// In litd's integrated mode, our services are registered directly onto
+	// lnd's gRPC server, and the Universe service is also reachable without
+	// a macaroon when public access is enabled. That means a call can land
 	// on a handler before Start has wired up the server's dependencies,
-	// dereferencing a nil config or rate limiter and panicking the whole
-	// process. We register it through a gate that rejects calls with
-	// Unavailable until the server is ready, rather than gating each
-	// handler individually.
-	unirpc.RegisterUniverseServer(newReadyGatedRegistrar(registrar, r), r)
+	// dereferencing a nil config or rate limiter. We register every service
+	// through a gate that rejects calls with Unavailable until the server
+	// is ready, rather than gating each handler individually.
+	gated := newReadyGatedRegistrar(registrar, r)
 
-	tapdevrpc.RegisterGrpcServer(registrar, r)
+	// Register the main RPC server.
+	taprpc.RegisterTaprootAssetsServer(gated, r)
+	wrpc.RegisterAssetWalletServer(gated, r)
+	mintrpc.RegisterMintServer(gated, r)
+	rfqrpc.RegisterRfqServer(gated, r)
+	tchrpc.RegisterTaprootAssetChannelsServer(gated, r)
+	unirpc.RegisterUniverseServer(gated, r)
+	tapdevrpc.RegisterGrpcServer(gated, r)
 
 	return nil
 }
@@ -336,9 +335,9 @@ func (r *RPCServer) checkReady() error {
 }
 
 // readyGatedRegistrar wraps a grpc.ServiceRegistrar so that every unary method
-// of a registered service is guarded by a readiness check. Calls that arrive
-// before the gate opens are rejected with the gate's error instead of reaching
-// a half-initialized handler.
+// and stream of a registered service is guarded by a readiness check. Calls
+// that arrive before the gate opens are rejected with the gate's error instead
+// of reaching a half-initialized handler.
 type readyGatedRegistrar struct {
 	grpc.ServiceRegistrar
 
@@ -346,8 +345,8 @@ type readyGatedRegistrar struct {
 }
 
 // newReadyGatedRegistrar wraps the passed registrar so that all services
-// registered through it have their unary handlers gated on the RPC server's
-// readiness.
+// registered through it have their unary and stream handlers gated on the RPC
+// server's readiness.
 func newReadyGatedRegistrar(registrar grpc.ServiceRegistrar,
 	r *RPCServer) *readyGatedRegistrar {
 
@@ -357,8 +356,20 @@ func newReadyGatedRegistrar(registrar grpc.ServiceRegistrar,
 	}
 }
 
-// RegisterService wraps each of the service's unary method handlers with the
-// readiness gate before delegating to the underlying registrar.
+// NewGatedRegistrar wraps the passed registrar so that all services registered
+// through it have their unary and stream handlers gated on the passed check,
+// which returns the error to refuse calls with until the service is ready.
+func NewGatedRegistrar(registrar grpc.ServiceRegistrar,
+	gate func() error) grpc.ServiceRegistrar {
+
+	return &readyGatedRegistrar{
+		ServiceRegistrar: registrar,
+		gate:             gate,
+	}
+}
+
+// RegisterService wraps each of the service's unary method and stream handlers
+// with the readiness gate before delegating to the underlying registrar.
 //
 // NOTE: This is part of the grpc.ServiceRegistrar interface.
 func (g *readyGatedRegistrar) RegisterService(desc *grpc.ServiceDesc,
@@ -387,6 +398,24 @@ func (g *readyGatedRegistrar) RegisterService(desc *grpc.ServiceDesc,
 
 				return handler(srv, ctx, dec, interceptor)
 			},
+		}
+	}
+
+	gated.Streams = make([]grpc.StreamDesc, len(desc.Streams))
+	for i, stream := range desc.Streams {
+		// Capture the original handler for this stream so the closure
+		// below dispatches to the right one.
+		handler := stream.Handler
+
+		gated.Streams[i] = stream
+		gated.Streams[i].Handler = func(srv interface{},
+			serverStream grpc.ServerStream) error {
+
+			if err := g.gate(); err != nil {
+				return err
+			}
+
+			return handler(srv, serverStream)
 		}
 	}
 
@@ -5235,12 +5264,27 @@ func marshalSupplyLeafBlockHeaders(
 	return rpcHeightHeader
 }
 
+// maxSupplyLeafInclusionProofKeys is the maximum number of leaf keys that a
+// FetchSupplyLeaves request may ask inclusion proofs for. Each key, including
+// a duplicate, costs a proof traversal and a serialized proof.
+const maxSupplyLeafInclusionProofKeys = universe.RequestPageSize
+
 // FetchSupplyLeaves fetches the supply leaves for a specific asset group
 // within a specified block height range. The leaves include issuance, burn,
 // and ignore leaves, which represent the supply changes for the asset group.
 func (r *RPCServer) FetchSupplyLeaves(ctx context.Context,
 	req *unirpc.FetchSupplyLeavesRequest) (
 	*unirpc.FetchSupplyLeavesResponse, error) {
+
+	// We bound the combined number of inclusion proof keys before doing
+	// any work, as bounding each list alone would allow three full lists.
+	numProofKeys := len(req.IssuanceLeafKeys) + len(req.BurnLeafKeys) +
+		len(req.IgnoreLeafKeys)
+	if numProofKeys > maxSupplyLeafInclusionProofKeys {
+		return nil, fmt.Errorf("too many inclusion proof leaf keys: "+
+			"%d requested, max %d per request", numProofKeys,
+			maxSupplyLeafInclusionProofKeys)
+	}
 
 	groupPubKey, err := unmarshalGroupKey(
 		req.GetGroupKeyBytes(), req.GetGroupKeyStr(),
@@ -11193,19 +11237,16 @@ func (r *RPCServer) AddInvoice(ctx context.Context,
 		time.Duration(expirySeconds) * time.Second,
 	).Truncate(time.Second)
 
-	var peerID fn.Option[route.Vertex]
-	if r.cfg.PriceOracleSendPeerID {
-		peerID = fn.MaybeSome(peerPubKey)
-	}
-
 	// We now want to calculate the upper bound of the RFQ order, which
 	// either is the asset amount specified by the user, or the converted
 	// satoshi amount of the invoice, expressed in asset units, using the
-	// local price oracle's conversion rate.
+	// portfolio pilot's conversion rate. The pilot learns the peer as it
+	// does for all its calls, and the built-in pilot only forwards it to
+	// the price oracle if configured to.
 	maxUnits, err := calculateAssetMaxAmount(
-		ctx, r.cfg.PriceOracle, specifier, req.AssetAmount, iReq,
-		r.cfg.RfqManager.GetPriceDeviationPpm(), peerID,
-		req.PriceOracleMetadata,
+		ctx, r.cfg.RfqManager, specifier, req.AssetAmount, iReq,
+		r.cfg.RfqManager.GetPriceDeviationPpm(),
+		fn.MaybeSome(peerPubKey), req.PriceOracleMetadata,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("error calculating asset max "+
@@ -12117,8 +12158,9 @@ func (l *assetGroupLookup) groupKey(id asset.ID) []byte {
 // calculateAssetMaxAmount calculates the max units to be placed in the invoice
 // RFQ quote order. When adding invoices based on asset units, that value is
 // directly returned. If using the value/value_msat fields of the invoice then
-// a price oracle query will take place to calculate the max units of the quote.
-func calculateAssetMaxAmount(ctx context.Context, priceOracle rfq.PriceOracle,
+// a portfolio pilot query will take place to calculate the max units of the
+// quote.
+func calculateAssetMaxAmount(ctx context.Context, rfqManager *rfq.Manager,
 	specifier asset.Specifier, requestAssetAmount uint64,
 	inv *lnrpc.Invoice, deviationPPM uint64,
 	counterparty fn.Option[route.Vertex], metadata string) (uint64, error) {
@@ -12146,12 +12188,12 @@ func calculateAssetMaxAmount(ctx context.Context, priceOracle rfq.PriceOracle,
 	}
 
 	// If the invoice defines the desired amount in satoshis, we need to
-	// query our oracle first to get an estimation on the asset rate. This
-	// will help us establish a quote with the correct amount of asset
-	// units.
-	maxUnits, err := rfq.EstimateAssetUnits(
-		ctx, priceOracle, specifier, amtMsat, counterparty, metadata,
-		rfq.IntentPayInvoice,
+	// query the portfolio pilot first to get an estimation on the asset
+	// rate. This will help us establish a quote with the correct amount of
+	// asset units.
+	maxUnits, err := rfqManager.EstimateAssetUnits(
+		ctx, specifier, amtMsat, counterparty, metadata,
+		rfq.IntentRecvPaymentHint,
 	)
 	if err != nil {
 		return 0, err
@@ -12159,7 +12201,7 @@ func calculateAssetMaxAmount(ctx context.Context, priceOracle rfq.PriceOracle,
 
 	maxMathUnits := rfqmath.NewBigIntFromUint64(maxUnits)
 
-	// Since we used a different oracle price query above calculate the max
+	// Since we used a different price query above calculate the max
 	// amount of units, we want to add some breathing room to account for
 	// price fluctuations caused by the small-time delay, plus the fact that
 	// the agreed upon quote may be different. If we don't add this safety
@@ -12167,7 +12209,7 @@ func calculateAssetMaxAmount(ctx context.Context, priceOracle rfq.PriceOracle,
 	// than what we ask for.
 	// Apply the tolerance margin twice. Once due to the ask/bid price
 	// deviation that may occur during rfq negotiation, and once for the
-	// price movement that may occur between querying the oracle and
+	// price movement that may occur between querying the pilot and
 	// acquiring the quote. We don't really care about this margin being too
 	// big, this only affects the max units our peer agrees to route.
 	tolerance := rfqmath.NewBigIntFromUint64(deviationPPM)
@@ -12253,7 +12295,8 @@ func validateInvoiceExpiry(expiry int64) error {
 
 // validateSendPaymentRateLimit returns an error if a SendPayment request
 // sets asset_rate_limit together with an RFQ ID, a keysend record or
-// first-hop custom records. The request's payment request must be set.
+// first-hop custom records, or with a scale above rfqmsg.MaxRateScale. The
+// request's payment request must be set.
 func validateSendPaymentRateLimit(req *tchrpc.SendPaymentRequest) error {
 	if req.AssetRateLimit == nil {
 		return nil
@@ -12274,6 +12317,13 @@ func validateSendPaymentRateLimit(req *tchrpc.SendPaymentRequest) error {
 	case len(pReq.FirstHopCustomRecords) > 0:
 		return fmt.Errorf("asset_rate_limit cannot be used with " +
 			"first-hop custom records")
+
+	// Such a limit fails the quote request to every peer, and those
+	// failures are only logged, so it is refused here.
+	case req.AssetRateLimit.Scale > rfqmsg.MaxRateScale:
+		return fmt.Errorf("asset_rate_limit scale %d exceeds "+
+			"maximum of %d", req.AssetRateLimit.Scale,
+			rfqmsg.MaxRateScale)
 	}
 
 	return nil
@@ -12666,33 +12716,43 @@ func (r *RPCServer) getInboundPolicy(ctx context.Context, chanID uint64,
 }
 
 // assetInvoiceAmt calculates the amount of asset units to pay for an invoice
-// which is expressed in sats.
+// which is expressed in sats, at the rate of the portfolio pilot.
 func (r *RPCServer) assetInvoiceAmt(ctx context.Context,
 	targetAsset asset.Specifier, metadata string,
 	invoiceAmt lnwire.MilliSatoshi) (uint64, error) {
 
-	oracle := r.cfg.PriceOracle
-
-	oracleResp, err := oracle.QuerySellPrice(
-		ctx, targetAsset, fn.None[uint64](), fn.Some(invoiceAmt),
-		fn.Some(invoiceAmt), fn.None[rfqmsg.AssetRate](),
-		fn.None[route.Vertex](), metadata, rfq.IntentPayInvoice,
+	// The built-in pilot maps a sell query onto the oracle's sell price,
+	// with the invoice amount as both the maximum and the swap amount, and
+	// no asset amount, rate hint or peer.
+	assetRate, err := r.cfg.RfqManager.QueryAssetRates(
+		ctx, rfq.AssetRateQuery{
+			AssetSpecifier:    targetAsset,
+			Direction:         rfq.AssetTransferSell,
+			Intent:            rfq.IntentPayInvoice,
+			PaymentAmount:     fn.Some(invoiceAmt),
+			PaymentSwapAmount: fn.Some(invoiceAmt),
+			OracleMetadata:    fn.Some(metadata),
+		},
 	)
 	if err != nil {
 		return 0, fmt.Errorf("error querying ask price: %w", err)
 	}
-	if oracleResp.Err != nil {
-		return 0, fmt.Errorf("error querying ask price: %w",
-			oracleResp.Err)
+
+	// A zero rate would price any invoice at zero asset units.
+	if assetRate.Rate.Coefficient.IsZero() {
+		return 0, fmt.Errorf("portfolio pilot returned empty asset " +
+			"rate")
 	}
 
-	assetRate := oracleResp.AssetRate.Rate
+	numAssetUnits, ok := rfqmath.MilliSatoshiToUnits(
+		invoiceAmt, assetRate.Rate,
+	).ScaleTo(0).ToUint64Checked()
+	if !ok {
+		return 0, fmt.Errorf("asset units for %v at the portfolio "+
+			"pilot's rate don't fit in a uint64", invoiceAmt)
+	}
 
-	numAssetUnits := rfqmath.MilliSatoshiToUnits(
-		invoiceAmt, assetRate,
-	).ScaleTo(0)
-
-	return numAssetUnits.ToUint64(), nil
+	return numAssetUnits, nil
 }
 
 // DecodeAssetPayReq decodes an incoming invoice, then uses the RFQ system to
@@ -12703,10 +12763,6 @@ func (r *RPCServer) DecodeAssetPayReq(ctx context.Context,
 	tapdLog.Debugf("Decoding asset pay req, asset_id=%x, group_key=%x,"+
 		"pay_req=%v", payReq.AssetId, payReq.GroupKey,
 		payReq.PayReqString)
-
-	if r.cfg.PriceOracle == nil {
-		return nil, fmt.Errorf("price oracle is not set")
-	}
 
 	// First, we'll perform some basic input validation.
 	var (

@@ -86,6 +86,12 @@ func NewFromPsbt(packet *psbt.Packet) (*VPacket, error) {
 			err)
 	}
 
+	// The version is a single byte.
+	if len(versionField.Value) != 1 {
+		return nil, fmt.Errorf("%w: field of %d bytes",
+			ErrInvalidVPacketVersion, len(versionField.Value))
+	}
+
 	version := versionField.Value[0]
 	switch version {
 	case uint8(V0), uint8(V1):

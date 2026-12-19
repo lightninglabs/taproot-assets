@@ -34,6 +34,14 @@ import (
 // shutdownErr is used in multiple spots when exiting the sig batch processor.
 var shutdownErr = fmt.Errorf("tapd is shutting down")
 
+// secondLevelSigHashType is the sighash type all second-level HTLC signatures
+// must use. lnd generates and sweeps second-level HTLC transactions with this
+// type. The sweep path re-encodes the peer's sig by appending its stored
+// sighash byte, so any other value (notably SIGHASH_DEFAULT, 0x00) would
+// produce an invalid witness element at force close.
+const secondLevelSigHashType = txscript.SigHashSingle |
+	txscript.SigHashAnyOneCanPay
+
 // VirtualPacketSigner is an interface that can be used to sign virtual packets.
 type VirtualPacketSigner interface {
 	// SignVirtualPacket signs the virtual transaction of the given packet
@@ -369,9 +377,13 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 		htlcTimeout = fn.Some(baseJob.HTLC.Timeout)
 	}
 
+	// We are always verifying the signature of the remote party, which
+	// are for our commitment transaction.
+	const whoseCommit = lntypes.Local
+
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
-		chainParams, chanState, commitTx, baseJob.KeyRing, htlcOutputs,
-		baseJob, htlcTimeout, baseJob.HTLC.HtlcIndex,
+		chainParams, chanState, whoseCommit, commitTx, baseJob.KeyRing,
+		htlcOutputs, baseJob, htlcTimeout, baseJob.HTLC.HtlcIndex,
 	)
 	if err != nil {
 		return fmt.Errorf("error generating second level packets: %w",
@@ -410,10 +422,6 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 			return err
 		}
 
-		// We are always verifying the signature of the remote party,
-		// which are for our commitment transaction.
-		const whoseCommit = lntypes.Local
-
 		htlcScript, err := lnwallet.GenTaprootHtlcScript(
 			baseJob.Incoming, whoseCommit, baseJob.HTLC.Timeout,
 			baseJob.HTLC.RHash, &keyRing,
@@ -440,9 +448,16 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 		// different virtual prevout, and therefore a different sighash.
 		const virtualInputIdx = 0
 
+		sigHashType := txscript.SigHashType(sig.SigHashType.Val)
+		if sigHashType != secondLevelSigHashType {
+			return fmt.Errorf("unexpected sighash type %v for "+
+				"second level sig for asset ID %v", sigHashType,
+				vIn.PrevID.ID)
+		}
+
 		err = validator.validateSchnorrSig(
 			virtualTx, vIn.Asset(), newAsset, virtualInputIdx,
-			txscript.SigHashType(sig.SigHashType.Val), sig.Sig.Val,
+			sigHashType, sig.Sig.Val,
 		)
 		if err != nil {
 			return fmt.Errorf("error validating second level sig "+
@@ -531,18 +546,19 @@ func (s *AuxLeafSigner) generateHtlcSignature(chanState lnwallet.AuxChanState,
 		htlcTimeout = fn.Some(baseJob.HTLC.Timeout)
 	}
 
+	// We are always signing the commitment transaction of the remote party,
+	// which is why we set whoseCommit to remote.
+	const whoseCommit = lntypes.Remote
+
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
-		s.cfg.ChainParams, chanState, commitTx, baseJob.KeyRing,
-		htlcOutputs, baseJob, htlcTimeout, baseJob.HTLC.HtlcIndex,
+		s.cfg.ChainParams, chanState, whoseCommit, commitTx,
+		baseJob.KeyRing, htlcOutputs, baseJob, htlcTimeout,
+		baseJob.HTLC.HtlcIndex,
 	)
 	if err != nil {
 		return lnwallet.AuxSigJobResp{}, fmt.Errorf("error generating "+
 			"second level packets: %w", err)
 	}
-
-	// We are always signing the commitment transaction of the remote party,
-	// which is why we set whoseCommit to remote.
-	const whoseCommit = lntypes.Remote
 
 	htlcScript, err := lnwallet.GenTaprootHtlcScript(
 		baseJob.Incoming, whoseCommit, baseJob.HTLC.Timeout,
@@ -620,14 +636,16 @@ func (s *AuxLeafSigner) generateHtlcSignature(chanState lnwallet.AuxChanState,
 // the commitment transaction. A bool is returned indicating if the HTLC was
 // incoming or outgoing.
 func htlcSecondLevelPacketsFromCommit(chainParams *address.ChainParams,
-	chanState lnwallet.AuxChanState, commitTx *wire.MsgTx,
-	keyRing lnwallet.CommitmentKeyRing, htlcOutputs []*cmsg.AssetOutput,
-	baseJob lnwallet.BaseAuxJob, htlcTimeout fn.Option[uint32],
+	chanState lnwallet.AuxChanState, whoseCommit lntypes.ChannelParty,
+	commitTx *wire.MsgTx, keyRing lnwallet.CommitmentKeyRing,
+	htlcOutputs []*cmsg.AssetOutput, baseJob lnwallet.BaseAuxJob,
+	htlcTimeout fn.Option[uint32],
 	htlcIndex uint64) ([]*tappsbt.VPacket, error) {
 
 	packets, _, err := CreateSecondLevelHtlcPackets(
-		chanState, commitTx, baseJob.HTLC.Amount.ToSatoshis(),
-		keyRing, chainParams, htlcOutputs, htlcTimeout, htlcIndex,
+		chanState, whoseCommit, commitTx,
+		baseJob.HTLC.Amount.ToSatoshis(), keyRing, chainParams,
+		htlcOutputs, htlcTimeout, htlcIndex,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("error creating second level HTLC "+

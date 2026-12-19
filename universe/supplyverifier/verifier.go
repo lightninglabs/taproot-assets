@@ -474,6 +474,15 @@ func (v *Verifier) verifyIssuanceLeaf(ctx context.Context,
 			err)
 	}
 
+	// An issuance leaf must be backed by a genesis (issuance) proof. A
+	// non-genesis proof, such as a transfer or standalone ownership proof,
+	// can pass the verification above but carries no genesis reveal.
+	if !issuanceProof.Asset.IsGenesisAsset() ||
+		issuanceProof.GenesisReveal == nil {
+
+		return fmt.Errorf("issuance proof is not a genesis proof")
+	}
+
 	// Ensure block height in leaf matches block height in proof.
 	if issuanceEntry.MintHeight != issuanceProof.BlockHeight {
 		return fmt.Errorf("mint height in issuance leaf does not " +

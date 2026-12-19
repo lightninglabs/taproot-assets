@@ -915,6 +915,63 @@ func TestUpsertProofLeafRejectsUngroupedInGroupUniverse(t *testing.T) {
 	require.ErrorContains(t, err, "group key mismatch")
 }
 
+// TestUpsertProofLeafNoScriptKey tests that a proof whose asset has no script
+// key is refused on both the single-leaf and batch paths, rather than reaching
+// the lookup of its predecessor.
+func TestUpsertProofLeafNoScriptKey(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	// The asset spends an output the multiverse doesn't hold, so the lookup
+	// of its predecessor would fail.
+	newItem := func(t *testing.T) (*Item, *Archive) {
+		item := mintTestAsset(t, false)
+
+		newAsset := item.Leaf.Asset.Copy()
+		newAsset.PrevWitnesses = []asset.Witness{{
+			PrevID: &asset.PrevID{
+				OutPoint:  test.RandOp(t),
+				ID:        newAsset.ID(),
+				ScriptKey: asset.RandSerializedKey(t),
+			},
+		}}
+		newAsset.ScriptKey = asset.ScriptKey{}
+
+		archive := NewArchive(ArchiveConfig{
+			Multiverse: &storedPredecessorMultiverse{
+				stored: &Proof{
+					Leaf:    item.Leaf,
+					LeafKey: item.Key,
+				},
+			},
+		})
+
+		item.ID.ProofType = ProofTypeTransfer
+		item.Leaf.Asset = newAsset
+
+		return item, archive
+	}
+
+	t.Run("single", func(t *testing.T) {
+		t.Parallel()
+
+		item, archive := newItem(t)
+		_, err := archive.UpsertProofLeaf(
+			ctx, item.ID, item.Key, item.Leaf,
+		)
+		require.ErrorContains(t, err, "no script key")
+	})
+
+	t.Run("batch", func(t *testing.T) {
+		t.Parallel()
+
+		item, archive := newItem(t)
+		err := archive.UpsertProofLeafBatch(ctx, []*Item{item})
+		require.ErrorContains(t, err, "no script key")
+	})
+}
+
 // storedPredecessorMultiverse returns the same immutable cached leaf to every
 // caller, as the real multiverse proof cache does.
 type storedPredecessorMultiverse struct {

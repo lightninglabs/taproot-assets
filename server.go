@@ -12,6 +12,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
+	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire/v2"
 	proxy "github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"github.com/lightninglabs/lndclient"
@@ -472,7 +473,9 @@ func (s *Server) RunUntilShutdown(mainErrChan <-chan error) error {
 		return mkErr("error registering gRPC server: %v", err)
 	}
 
-	err = s.mboxServer.RegisterWithGrpcServer(grpcServer)
+	err = s.mboxServer.RegisterWithGrpcServer(rpcserver.NewGatedRegistrar(
+		grpcServer, s.mboxServer.CheckReady,
+	))
 	if err != nil {
 		return mkErr("error registering auth mailbox server: %v", err)
 	}
@@ -848,7 +851,13 @@ func startRestProxy(cfg *tapconfig.Config, rpcServer *rpcserver.RPCServer,
 // NOTE: this is part of the SubServer interface.
 func (s *Server) RegisterGrpcService(registrar grpc.ServiceRegistrar) {
 	_ = s.rpcServer.RegisterWithGrpcServer(registrar)
-	_ = s.mboxServer.RegisterWithGrpcServer(registrar)
+
+	// The mailbox server's handlers need the config Start sets, which in
+	// litd's integrated mode runs after this registration, so we gate its
+	// service until then.
+	_ = s.mboxServer.RegisterWithGrpcServer(rpcserver.NewGatedRegistrar(
+		registrar, s.mboxServer.CheckReady,
+	))
 }
 
 // RegisterRestService registers the sub-server's REST handlers with the given
@@ -1236,6 +1245,19 @@ func (s *Server) VerifySecondLevelSigs(chanState lnwl.AuxChanState,
 	)
 }
 
+// HtlcSigHashType returns the sighash type the second-level HTLC transactions
+// of a channel should use, if it differs from the standard sighash flags of
+// the channel type. Asset channels always use the standard flags, as the
+// second-level HTLC signatures must use them (see the tapchannel package), so
+// this never asks for another type.
+//
+// NOTE: This method is part of the lnwallet.AuxSigner interface.
+func (s *Server) HtlcSigHashType(
+	_ lnwl.HtlcSigHashReq) lfn.Option[txscript.SigHashType] {
+
+	return lfn.None[txscript.SigHashType]()
+}
+
 // DescFromPendingChanID takes a pending channel ID, that may already be
 // known due to prior custom channel messages, and maybe returns an aux
 // funding desc which can be used to modify how a channel is funded.
@@ -1502,6 +1524,13 @@ func (s *Server) SupportsRbfClose(chanID lnwire.ChannelID,
 func (s *Server) ResolveContract(req lnwl.ResolutionReq) lfn.Result[tlv.Blob] {
 	srvrLog.Tracef("ResolveContract called, req=%v",
 		lnutils.SpewLogClosure(req))
+
+	// The aux sweeper reads the stashed HTLC set of the commitment when
+	// it imports the commitment, which may only happen once we're ready
+	// and proofs were fetched. So we keep it in the stash until then.
+	if req.CommitTx != nil && req.CommitBlob.IsSome() {
+		s.htlcStash.Pin(req.CommitTx.TxHash())
+	}
 
 	if err := s.waitForReady(); err != nil {
 		return lfn.Err[tlv.Blob](err)

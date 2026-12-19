@@ -4545,13 +4545,16 @@ func getAddressBip32Derivation(t testing.TB, addr string,
 	path[1] += hdkeychain.HardenedKeyStart
 	path[2] += hdkeychain.HardenedKeyStart
 
-	return &psbt.Bip32Derivation{
+	derivation := &psbt.Bip32Derivation{
 		PubKey:    pubKeyBytes,
 		Bip32Path: path,
-	}, &psbt.TaprootBip32Derivation{
+	}
+	trDerivation := &psbt.TaprootBip32Derivation{
 		XOnlyPubKey: pubKeyBytes[1:],
 		Bip32Path:   path,
 	}
+
+	return derivation, trDerivation
 }
 
 // commitMarkerV0VirtualPsbts creates the output commitments and proofs for the

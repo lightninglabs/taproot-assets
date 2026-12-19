@@ -609,6 +609,123 @@ func TestAddrEventCreation(t *testing.T) {
 	}
 }
 
+// newOutputsEvent inserts a new address and creates an event for it with the
+// given outputs. It returns the event and the transfer it was created from.
+func newOutputsEvent(t *testing.T, addrBook *TapAddressBook,
+	outputs map[asset.ID]address.AssetOutput) (*address.Event,
+	address.IncomingTransfer) {
+
+	ctx := context.Background()
+
+	addrVersion := test.RandFlip(address.V0, address.V1)
+	proofCourierAddr := address.RandProofCourierAddrForVersion(
+		t, addrVersion,
+	)
+	addr, assetGen, assetGroup := address.RandAddrWithVersion(
+		t, chainParams, proofCourierAddr, addrVersion,
+	)
+	err := addrBook.db.ExecTx(
+		ctx, WriteTxOption(),
+		insertFullAssetGen(ctx, assetGen, assetGroup),
+	)
+	require.NoError(t, err)
+	require.NoError(t, addrBook.InsertAddrs(ctx, *addr))
+
+	xfer := newTransfer(t, addr, randWalletTx(), 0)
+	xfer.Outputs = outputs
+	event, err := addrBook.GetOrCreateEvent(
+		ctx, address.StatusTransactionConfirmed, xfer,
+	)
+	require.NoError(t, err)
+	require.Equal(t, outputs, event.Outputs)
+
+	return event, xfer
+}
+
+// randOutput returns an asset output of the given amount under a random
+// script key.
+func randOutput(t *testing.T, amount uint64) address.AssetOutput {
+	return address.AssetOutput{
+		Amount: amount,
+		ScriptKey: asset.NewScriptKeyBip86(keychain.KeyDescriptor{
+			PubKey: test.RandPubKey(t),
+		}),
+	}
+}
+
+// TestGetOrCreateEventKeepsOutputs tests that creating an event that already
+// exists leaves its outputs unchanged.
+func TestGetOrCreateEventKeepsOutputs(t *testing.T) {
+	t.Parallel()
+
+	testClock := clock.NewTestClock(time.Now())
+	addrBook, _ := newAddrBook(t, testClock)
+	ctx := context.Background()
+
+	idA, idB := asset.RandID(t), asset.RandID(t)
+	outputs := map[asset.ID]address.AssetOutput{
+		idA: randOutput(t, 100),
+	}
+	event, xfer := newOutputsEvent(t, addrBook, outputs)
+
+	// The same transfer, with another amount and script key for its asset
+	// and an output for another asset.
+	xfer.Outputs = map[asset.ID]address.AssetOutput{
+		idA: randOutput(t, 99),
+		idB: randOutput(t, 1),
+	}
+
+	actual, err := addrBook.GetOrCreateEvent(
+		ctx, address.StatusTransactionConfirmed, xfer,
+	)
+	require.NoError(t, err)
+	require.Equal(t, event.ID, actual.ID)
+	require.Equal(t, outputs, actual.Outputs)
+
+	stored, err := addrBook.QueryEvent(ctx, event.Addr, event.Outpoint)
+	require.NoError(t, err)
+	require.Equal(t, outputs, stored.Outputs)
+}
+
+// TestSetEventOutputs tests that the outputs of an event can be replaced with
+// a given set, which drops the outputs not in it.
+func TestSetEventOutputs(t *testing.T) {
+	t.Parallel()
+
+	testClock := clock.NewTestClock(time.Now())
+	addrBook, _ := newAddrBook(t, testClock)
+	ctx := context.Background()
+
+	idA, idB, idC := asset.RandID(t), asset.RandID(t), asset.RandID(t)
+	event, _ := newOutputsEvent(
+		t, addrBook, map[asset.ID]address.AssetOutput{
+			idA: randOutput(t, 100),
+			idB: randOutput(t, 5),
+		},
+	)
+
+	outputs := map[asset.ID]address.AssetOutput{
+		idA: randOutput(t, 99),
+		idC: randOutput(t, 6),
+	}
+	actual, err := addrBook.SetEventOutputs(
+		ctx, event.Addr, event.Outpoint, outputs,
+	)
+	require.NoError(t, err)
+	require.Equal(t, event.ID, actual.ID)
+	require.Equal(t, outputs, actual.Outputs)
+
+	stored, err := addrBook.QueryEvent(ctx, event.Addr, event.Outpoint)
+	require.NoError(t, err)
+	require.Equal(t, outputs, stored.Outputs)
+
+	// There is no event to set the outputs of at another outpoint.
+	_, err = addrBook.SetEventOutputs(
+		ctx, event.Addr, test.RandOp(t), outputs,
+	)
+	require.ErrorIs(t, err, address.ErrNoEvent)
+}
+
 // TestAddressEventQuery tests that we're able to properly retrieve rows based
 // on various combinations of the query parameters.
 func TestAddressEventQuery(t *testing.T) {

@@ -121,6 +121,25 @@ func newFundingHarnessWithFeatures(t *testing.T, numAssets int,
 
 	t.Helper()
 
+	return newFundingHarnessWithScriptKeys(
+		t, numAssets, lockTime, omitLastAnchorInput, stxoFeatures,
+		testFundingScriptKey,
+	)
+}
+
+// fundingScriptKeyFn derives the script key of a funding output asset.
+type fundingScriptKeyFn func(t *testing.T, id asset.ID,
+	uniqueKeys bool) asset.ScriptKey
+
+// newFundingHarnessWithScriptKeys builds the fixture as
+// newFundingHarnessWithFeatures does, with the funding output script keys
+// derived by the given function.
+func newFundingHarnessWithScriptKeys(t *testing.T, numAssets int,
+	lockTime uint64, omitLastAnchorInput bool, stxoFeatures STXOFeatures,
+	scriptKeyFn fundingScriptKeyFn) *fundingHarness {
+
+	t.Helper()
+
 	const amt = uint64(100)
 
 	fundingState := &pendingAssetFunding{
@@ -166,10 +185,9 @@ func newFundingHarnessWithFeatures(t *testing.T, numAssets int,
 
 		// The funding output asset spends the full input into a
 		// fresh funding script key.
-		fundingKey := test.RandPrivKey()
 		fundingAsset := genesisProof.Asset.Copy()
-		fundingAsset.ScriptKey = asset.NewScriptKeyBip86(
-			test.PubToKeyDesc(fundingKey.PubKey()),
+		fundingAsset.ScriptKey = scriptKeyFn(
+			t, genesisProof.Asset.ID(), numAssets > 1,
 		)
 		if i == 0 {
 			fundingAsset.LockTime = lockTime
@@ -816,6 +834,39 @@ func TestValidateFundingProofsSuccess(t *testing.T) {
 		)
 		require.ErrorContains(t, err, "carries a time lock")
 	})
+
+	t.Run("funding output under a foreign script key", func(t *testing.T) {
+		h := newFundingHarnessWithScriptKeys(
+			t, 1, 0, false, STXOFeatures{}, randScriptKey,
+		)
+
+		err := validateFundingProofs(
+			ctx, proof.MockVerifierCtx, h.fundingState, h.outputs,
+		)
+		require.ErrorContains(t, err, "expected funding script key")
+	})
+
+	t.Run("single asset under the unique script key", func(t *testing.T) {
+		h := newFundingHarnessWithScriptKeys(
+			t, 1, 0, false, STXOFeatures{}, uniqueScriptKey,
+		)
+
+		err := validateFundingProofs(
+			ctx, proof.MockVerifierCtx, h.fundingState, h.outputs,
+		)
+		require.ErrorContains(t, err, "expected funding script key")
+	})
+
+	t.Run("multiple assets under one script key", func(t *testing.T) {
+		h := newFundingHarnessWithScriptKeys(
+			t, 2, 0, false, STXOFeatures{}, sharedScriptKey,
+		)
+
+		err := validateFundingProofs(
+			ctx, proof.MockVerifierCtx, h.fundingState, h.outputs,
+		)
+		require.ErrorContains(t, err, "expected funding script key")
+	})
 }
 
 // TestValidateConfirmedFundingProofs exercises the confirmed-funding
@@ -858,6 +909,28 @@ func TestValidateConfirmedFundingProofs(t *testing.T) {
 			h.channel, h.outputs, h.fundingParams,
 		)
 		require.ErrorContains(t, err, "does not spend input")
+	})
+
+	t.Run("funding output under a foreign script key", func(t *testing.T) {
+		h := newFundingHarnessWithScriptKeys(
+			t, 1, 0, false, STXOFeatures{}, randScriptKey,
+		)
+
+		err := validateConfirmedFundingProofs(
+			h.channel, h.outputs, h.fundingParams,
+		)
+		require.ErrorContains(t, err, "expected funding script key")
+	})
+
+	t.Run("multiple assets under one script key", func(t *testing.T) {
+		h := newFundingHarnessWithScriptKeys(
+			t, 2, 0, false, STXOFeatures{}, sharedScriptKey,
+		)
+
+		err := validateConfirmedFundingProofs(
+			h.channel, h.outputs, h.fundingParams,
+		)
+		require.ErrorContains(t, err, "expected funding script key")
 	})
 
 	t.Run("tapscript root mismatch", func(t *testing.T) {

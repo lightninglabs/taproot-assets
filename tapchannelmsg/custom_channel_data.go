@@ -389,13 +389,20 @@ func jsonFormatCloseOutCustomData(customData []byte) ([]byte, error) {
 			err)
 	}
 
+	// The close data comes from the peer's shutdown records, whose keys are
+	// optional on the wire; a peer without an asset balance may leave out
+	// its asset internal key. A missing key formats as empty.
+	keyHex := func(key *btcec.PublicKey) string {
+		if key == nil {
+			return ""
+		}
+
+		return hex.EncodeToString(key.SerializeCompressed())
+	}
+
 	jsonCloseData := rfqmsg.JsonCloseOutput{
-		BtcInternalKey: hex.EncodeToString(
-			closeData.BtcInternalKey.Val.SerializeCompressed(),
-		),
-		AssetInternalKey: hex.EncodeToString(
-			closeData.AssetInternalKey.Val.SerializeCompressed(),
-		),
+		BtcInternalKey:   keyHex(closeData.BtcInternalKey.Val),
+		AssetInternalKey: keyHex(closeData.AssetInternalKey.Val),
 		ScriptKeys: make(
 			map[string]string, len(closeData.ScriptKeys.Val),
 		),

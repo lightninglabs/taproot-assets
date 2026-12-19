@@ -623,6 +623,22 @@ func genServerConfig(ctx context.Context, cfg *Config,
 		// skip setting suggested prices for outgoing quote requests.
 
 	default:
+		// An external portfolio pilot prices all trades itself, so
+		// the oracle is unused.
+		if rfqCfg.PortfolioPilotAddress != "" {
+			cfgLogger.Warnf("The price oracle settings " +
+				"(experimental.rfq.priceoracle*) are " +
+				"deprecated, and unused with an external " +
+				"portfolio pilot")
+		} else {
+			cfgLogger.Warnf("The price oracle settings " +
+				"(experimental.rfq.priceoracle*) are " +
+				"deprecated. In a future release, tapd will " +
+				"price RFQ trades only through a portfolio " +
+				"pilot; consider running one, see " +
+				"docs/portfolio_pilot.md")
+		}
+
 		macaroonOpt, err := getPriceOracleMacaroonOpt(rfqCfg)
 		if err != nil {
 			return nil, fmt.Errorf("unable to load price "+
@@ -1200,8 +1216,6 @@ func genServerConfig(ctx context.Context, cfg *Config,
 		UniverseQueriesPerSecond: cfg.Universe.UniverseQueriesPerSecond,
 		UniverseQueriesBurst:     cfg.Universe.UniverseQueriesBurst,
 		RfqManager:               rfqManager,
-		PriceOracle:              priceOracle,
-		PriceOracleSendPeerID:    cfg.Experimental.Rfq.PriceOracleSendPeerId,
 		AuxLeafSigner:            auxLeafSigner,
 		AuxFundingController:     auxFundingController,
 		AuxChanCloser:            auxChanCloser,

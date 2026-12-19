@@ -30,13 +30,14 @@ const (
 	// NegotiatedChanCfgRequired is a feature bit that declares as required
 	// that the initial (height zero) commitment of an asset channel is
 	// derived from the negotiated local and remote channel configs (dust
-	// limit, CSV delay). Peers without this feature derive it from zeroed
-	// configs instead.
+	// limit, CSV delay).
 	NegotiatedChanCfgRequired lnwire.FeatureBit = 6
 
 	// NegotiatedChanCfgOptional is a feature bit that declares as optional
 	// that the initial commitment of an asset channel is derived from the
-	// negotiated local and remote channel configs.
+	// negotiated local and remote channel configs. We always derive it
+	// that way, whether or not the peer signals this feature, as every
+	// supported peer does.
 	NegotiatedChanCfgOptional lnwire.FeatureBit = 7
 
 	// RbfCoopCloseRequired is a feature bit that declares as required

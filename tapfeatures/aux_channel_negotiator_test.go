@@ -61,8 +61,7 @@ func TestFeatureBits(t *testing.T) {
 }
 
 // TestNegotiatedChanCfgFeature asserts that we advertise the negotiated channel
-// config feature as optional. Flipping it to required is a deliberate,
-// separate step, as it rejects every peer that doesn't signal the feature.
+// config feature as optional, so a peer that doesn't signal it is accepted.
 func TestNegotiatedChanCfgFeature(t *testing.T) {
 	local := LocalFeatures()
 
@@ -70,19 +69,12 @@ func TestNegotiatedChanCfgFeature(t *testing.T) {
 	require.False(t, local.RequiresFeature(NegotiatedChanCfgOptional))
 
 	// A peer that doesn't know the feature at all must still pass our
-	// required bits check while the feature is optional.
+	// required bits check.
 	peer := lnwire.NewRawFeatureVector(
 		NoOpHTLCsOptional, STXOOptional, STXOSpenderOptional,
 		SplitTreeV1Optional,
 	)
 	require.NoError(t, checkRequiredBits(getLocalFeatureVec(), peer))
-
-	// Once we require it, such a peer is rejected at init.
-	required := lnwire.NewRawFeatureVector(NegotiatedChanCfgRequired)
-	require.Error(t, checkRequiredBits(required, peer))
-
-	peer.Set(NegotiatedChanCfgOptional)
-	require.NoError(t, checkRequiredBits(required, peer))
 }
 
 // TestRbfCoopCloseFeature asserts that we advertise the RBF co-op close

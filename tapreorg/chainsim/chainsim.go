@@ -16,7 +16,9 @@
 // ReplayLastEvents duplicates standing reports (an at-least-once
 // boundary), so tests can construct deterministically the stale and
 // duplicated deliveries a consumer must survive. Re-orgs may shrink
-// the chain.
+// the chain. Historical dispatch scans only from a subscription's
+// height hint, as lnd's does on a backend without a transaction
+// index, so a hint above the evidence hides it.
 package chainsim
 
 import (
@@ -47,7 +49,7 @@ type simBlock struct {
 	txs    []*wire.MsgTx
 
 	// seq orders blocks by connection time, for the historical
-	// rescan bound on confirmation subscriptions.
+	// rescan bound on confirmation and spend subscriptions.
 	seq uint32
 }
 
@@ -67,6 +69,7 @@ type spender struct {
 	txid       chainhash.Hash
 	height     uint32
 	inputIndex uint32
+	seq        uint32
 }
 
 // eventQueue delivers one subscription's events in order without
@@ -132,8 +135,12 @@ type spendSub struct {
 	errChan   chan error
 	queue     *eventQueue
 
-	// heightHint is the hint the subscription was registered with.
-	heightHint uint32
+	// heightHint and registeredSeq bound the historical rescan the
+	// way lnd's does without a transaction index: a spend confirmed
+	// below the hint in a block that predates the registration is
+	// never found.
+	heightHint    uint32
+	registeredSeq uint32
 
 	// last identifies the (txid, height) last reported as the
 	// spender, nil if none.
@@ -322,6 +329,7 @@ func (c *Chain) findSpender(op wire.OutPoint) *spender {
 					txid:       tx.TxHash(),
 					height:     block.height,
 					inputIndex: uint32(i),
+					seq:        block.seq,
 				}
 			}
 		}
@@ -445,6 +453,15 @@ func (c *Chain) dispatchConf(sub *confSub) {
 // the lock.
 func (c *Chain) dispatchSpend(sub *spendSub) {
 	sp := c.findSpender(sub.op)
+
+	// Mirror lnd's historical rescan bound, as for confirmations:
+	// registration scans only [heightHint, tip], while blocks
+	// connected after registration dispatch regardless of height.
+	if sp != nil && sp.height < sub.heightHint &&
+		sp.seq <= sub.registeredSeq {
+
+		sp = nil
+	}
 
 	// Unchanged?
 	if sp == nil && sub.lastTxid == nil {
@@ -685,6 +702,38 @@ func (c *Chain) TxHeight(txid chainhash.Hash) (uint32, bool) {
 	return loc.height, true
 }
 
+// TxLocation returns the block hash, height and index within its block
+// at which the given transaction sits in the current chain, if it
+// does. Like TxHeight it never fails, so a test oracle can read the
+// chain while injected notifier failures are pending.
+func (c *Chain) TxLocation(txid chainhash.Hash) (chainhash.Hash, uint32,
+	uint32, bool) {
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	loc := c.findTx(txid)
+	if loc == nil {
+		return chainhash.Hash{}, 0, 0, false
+	}
+
+	return loc.blockHash, loc.height, loc.txIndex, true
+}
+
+// BlockHashes returns the hashes of the current chain's blocks, lowest
+// first.
+func (c *Chain) BlockHashes() []chainhash.Hash {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	hashes := make([]chainhash.Hash, len(c.blocks))
+	for i, block := range c.blocks {
+		hashes[i] = block.hash
+	}
+
+	return hashes
+}
+
 // SpendSubscribed reports whether a live spend subscription is open
 // for the outpoint.
 func (c *Chain) SpendSubscribed(op wire.OutPoint) bool {
@@ -805,13 +854,14 @@ func (c *Chain) RegisterSpendNtfn(ctx context.Context,
 	}
 
 	sub := &spendSub{
-		ctx:        ctx,
-		op:         *outpoint,
-		reorgChan:  reOrgChan,
-		spendChan:  make(chan *chainntnfs.SpendDetail, 1),
-		errChan:    make(chan error, 1),
-		queue:      newEventQueue(ctx),
-		heightHint: heightHint,
+		ctx:           ctx,
+		op:            *outpoint,
+		reorgChan:     reOrgChan,
+		spendChan:     make(chan *chainntnfs.SpendDetail, 1),
+		errChan:       make(chan error, 1),
+		queue:         newEventQueue(ctx),
+		heightHint:    heightHint,
+		registeredSeq: c.blockSeq,
 	}
 
 	id := c.nextSubID

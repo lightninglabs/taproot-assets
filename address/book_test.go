@@ -480,6 +480,14 @@ func (m *MockStorage) GetOrCreateEvent(ctx context.Context, status Status,
 	return args.Get(0).(*Event), args.Error(1)
 }
 
+func (m *MockStorage) SetEventOutputs(ctx context.Context,
+	addr *AddrWithKeyInfo, outpoint wire.OutPoint,
+	outputs map[asset.ID]AssetOutput) (*Event, error) {
+
+	args := m.Called(ctx, addr, outpoint, outputs)
+	return args.Get(0).(*Event), args.Error(1)
+}
+
 func (m *MockStorage) QueryAddrEvents(ctx context.Context,
 	params EventQueryParams) ([]*Event, error) {
 

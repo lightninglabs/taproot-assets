@@ -87,11 +87,11 @@ type AuxChanCloserCfg struct {
 	// helps us communicate custom feature bits with our peer.
 	AuxChanNegotiator *tapfeatures.AuxChannelNegotiator
 
-	// CloseStore persists per-channel close info across restarts. Without
-	// it, a tapd restart between AuxCloseOutputs and FinalizeClose loses
-	// the in-memory closeInfo and leaves the close stuck pending on the
-	// lnd side. When nil, persistence is disabled (e.g., in tests that
-	// don't exercise the restart path).
+	// CloseStore persists per-channel close infos across restarts.
+	// Without it, a tapd restart between AuxCloseOutputs and
+	// FinalizeClose loses the in-memory close infos and leaves the close
+	// stuck pending on the lnd side. When nil, persistence is disabled
+	// (e.g., in tests that don't exercise the restart path).
 	CloseStore AuxCloseStore
 }
 
@@ -166,6 +166,113 @@ func (a *assetCloseInfo) assetScripts() [][]byte {
 	})
 }
 
+// btcInternalKeys returns the BTC internal keys of the settled outputs this
+// info was built with, in a fixed order.
+func (a *assetCloseInfo) btcInternalKeys() [][]byte {
+	var keys [][]byte
+	for _, alloc := range a.allocations {
+		if alloc.Type != tapsend.AllocationTypeNoAssets {
+			continue
+		}
+
+		keys = append(keys, alloc.InternalKey.SerializeCompressed())
+	}
+	slices.SortFunc(keys, bytes.Compare)
+
+	return keys
+}
+
+// sameCloseOutputs returns true if the two close infos were built for the
+// same close outputs, so a close transaction carrying one is finalized by
+// either: the same asset outputs, the same BTC internal keys of the settled
+// outputs, and the same close template, if any.
+func sameCloseOutputs(a, b *assetCloseInfo) bool {
+	if a.templateID != b.templateID {
+		return false
+	}
+
+	if !sameAssetOutputs(a.assetOutputs, b.assetOutputs) {
+		return false
+	}
+
+	return slices.EqualFunc(
+		a.btcInternalKeys(), b.btcInternalKeys(), bytes.Equal,
+	)
+}
+
+// sameAssetOutputs returns true if the two sets of asset outputs are the
+// same.
+func sameAssetOutputs(a, b []closeAssetOutput) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range a {
+		if a[i].outputIndex != b[i].outputIndex ||
+			a[i].value != b[i].value ||
+			a[i].isLocal != b[i].isLocal ||
+			!bytes.Equal(a[i].pkScript, b[i].pkScript) {
+
+			return false
+		}
+	}
+
+	return true
+}
+
+// closeInfoForTx returns the close info of the channel that the confirmed
+// close transaction was built from, along with the allocations of the
+// transaction's settled outputs: the info whose asset outputs the
+// transaction carries, and whose BTC keys pay its other outputs. A close
+// info written before the asset outputs were recorded can't be checked and
+// is taken if no other info matches. Nil if there is none.
+func closeInfoForTx(closeInfos []*assetCloseInfo,
+	closeTx *wire.MsgTx) (*assetCloseInfo, []*tapsend.Allocation) {
+
+	var unchecked *assetCloseInfo
+	for _, closeInfo := range closeInfos {
+		if len(closeInfo.assetOutputs) == 0 {
+			unchecked = closeInfo
+
+			continue
+		}
+
+		if !closeInfo.matchesCloseTx(closeTx) {
+			continue
+		}
+
+		btcAllocs, err := btcCloseAllocations(closeTx, closeInfo)
+		if err != nil {
+			log.Debugf("Close info with asset outputs of close "+
+				"tx %v doesn't match its other outputs: %v",
+				closeTx.TxHash(), err)
+
+			continue
+		}
+
+		return closeInfo, btcAllocs
+	}
+
+	if unchecked == nil {
+		return nil, nil
+	}
+
+	return unchecked, unchecked.allocations
+}
+
+// templateCloseInfo returns the close template among the close infos of a
+// channel, nil if there is none. The RBF close flow builds one template per
+// close, so there is at most one.
+func templateCloseInfo(closeInfos []*assetCloseInfo) *assetCloseInfo {
+	for _, closeInfo := range closeInfos {
+		if !closeInfo.templateID.IsZero() {
+			return closeInfo
+		}
+	}
+
+	return nil
+}
+
 // matchesCloseTx returns true if the close transaction carries the asset
 // outputs of this close info at their indexes.
 func (a *assetCloseInfo) matchesCloseTx(closeTx *wire.MsgTx) bool {
@@ -186,6 +293,13 @@ func (a *assetCloseInfo) matchesCloseTx(closeTx *wire.MsgTx) bool {
 
 	return true
 }
+
+// ErrTooManyCloseInfos is returned when a channel holds as many close infos
+// as are kept, and another close transaction with other asset outputs is
+// asked for. Every info is kept until a close transaction confirms, as the
+// peer may complete any of the proposals it was signed, so the negotiation
+// stops instead of dropping one.
+var ErrTooManyCloseInfos = errors.New("too many close infos of channel")
 
 // ErrCloseTemplateChanged is returned when the close template of a channel
 // is requested with other terms than the ones it was built with. The asset
@@ -504,8 +618,12 @@ type AuxChanCloser struct {
 
 	sync.RWMutex
 
-	// closeInfo holds the close info per channel.
-	closeInfo map[wire.OutPoint]*assetCloseInfo
+	// closeInfos holds the close infos per channel, one for every set
+	// of asset outputs a close transaction of the channel was signed
+	// with. The legacy close flow signs a new close transaction for every
+	// shutdown of the peer, and the peer may complete any of them, so
+	// every info is kept until a close transaction confirms.
+	closeInfos map[wire.OutPoint][]*assetCloseInfo
 
 	// ContextGuard provides a wait group and main quit channel that can
 	// be used to create guarded contexts.
@@ -515,8 +633,8 @@ type AuxChanCloser struct {
 // NewAuxChanCloser creates a new instance of the auxiliary channel closer.
 func NewAuxChanCloser(cfg AuxChanCloserCfg) *AuxChanCloser {
 	return &AuxChanCloser{
-		cfg:       cfg,
-		closeInfo: make(map[wire.OutPoint]*assetCloseInfo),
+		cfg:        cfg,
+		closeInfos: make(map[wire.OutPoint][]*assetCloseInfo),
 		ContextGuard: &fn.ContextGuard{
 			DefaultTimeout: DefaultTimeout,
 			Quit:           make(chan struct{}),
@@ -588,7 +706,7 @@ func createCloseAlloc(isLocal, isInitiator bool, outputSum uint64,
 	err := lfn.MapOptionZ(
 		shutdownMsg.ProofDeliveryAddr.ValOpt(), func(u []byte) error {
 			var err error
-			proofDeliveryUrl, err = url.Parse(string(u))
+			proofDeliveryUrl, err = parseProofDeliveryAddr(u)
 			return err
 		},
 	)
@@ -728,7 +846,9 @@ func (a *AuxChanCloser) AuxCloseShape(
 // attempt of the legacy close negotiation. We'll add some extra outputs to the
 // co-op close transaction, and also give the caller a custom sorting routine.
 // The negotiation asks anew for every fee, as the fee decides the order of
-// the outputs, so the close info of the channel is replaced each time.
+// the outputs, and anew for every shutdown of the peer, which may carry
+// other keys. The peer may complete any of the close transactions we signed,
+// so the close info of each is kept until one confirms.
 //
 // NOTE: This method is part of the chancloser.AuxChanCloser interface.
 func (a *AuxChanCloser) AuxCloseOutputs(
@@ -788,11 +908,13 @@ func (a *AuxChanCloser) AuxCloseTemplate(
 		return none, err
 	}
 
-	existing, err := a.currentCloseInfo(desc.ChanPoint)
+	closeInfos, err := a.currentCloseInfos(desc.ChanPoint)
 	if err != nil {
 		return none, err
 	}
-	template, err := existingCloseTemplate(existing, templateID)
+	template, err := existingCloseTemplate(
+		templateCloseInfo(closeInfos), templateID,
+	)
 	if err != nil {
 		return none, err
 	}
@@ -1108,7 +1230,11 @@ func (a *AuxChanCloser) buildCloseInfo(desc types.AuxCloseDesc,
 	features := a.cfg.AuxChanNegotiator.GetChannelFeatures(
 		lnwire.NewChanIDFromOutPoint(desc.ChanPoint),
 	)
-	stxoFeatures := NewSTXOFeatures(features)
+	// The features of an existing channel only ever turn on, so a peer
+	// can't downgrade the close by omitting its feature bits.
+	stxoFeatures := NewSTXOFeatures(features).Union(
+		CommitmentSTXOFeatures(commitState),
+	)
 	opts := stxoFeatures.CommitOpts()
 
 	// We can now add the witness for the OP_TRUE spend of the commitment
@@ -1440,63 +1566,100 @@ func (a *AuxChanCloser) updateChanClose(chanPoint wire.OutPoint,
 	return a.cfg.CloseStore.Put(ctx, chanPoint, chanClose)
 }
 
-// storeCloseInfo makes the given close info the one of the channel, in
+// storeCloseInfo adds the given close info to the ones of the channel, in
 // memory and on disk, so a tapd restart between now and the on-chain close
 // confirmation (which is when FinalizeClose will run via the chain watcher)
-// doesn't strand the channel in a pending state.
+// doesn't strand the channel in a pending state. An info built for the same
+// close outputs is replaced, as a close transaction carrying them is served
+// by either. The infos are kept until a close transaction confirms, and
+// only so many of them.
 func (a *AuxChanCloser) storeCloseInfo(chanPoint wire.OutPoint,
 	closeInfo *assetCloseInfo, pristineVPackets []*tappsbt.VPacket) error {
 
-	err := a.updateChanClose(
+	// The infos in memory are the persisted ones, recovered after a
+	// restart if need be, in the same order, so the cap and the index
+	// of the info to replace hold for both.
+	closeInfos, err := a.currentCloseInfos(chanPoint)
+	if err != nil {
+		return err
+	}
+	idx := slices.IndexFunc(closeInfos, func(c *assetCloseInfo) bool {
+		return sameCloseOutputs(c, closeInfo)
+	})
+	if idx < 0 && len(closeInfos) >= maxCloseInfoCount {
+		return fmt.Errorf("%w: %d infos of ChannelPoint(%v)",
+			ErrTooManyCloseInfos, len(closeInfos), chanPoint)
+	}
+
+	persisted := &persistedCloseInfo{
+		vPackets:         closeInfo.vPackets,
+		pristineVPackets: pristineVPackets,
+		noAssetAllocs: extractNoAssetAllocs(
+			closeInfo.allocations,
+		),
+		assetOutputs: closeInfo.assetOutputs,
+		closeFee:     closeInfo.closeFee,
+		stxoFeatures: closeInfo.stxoFeatures,
+		templateID:   closeInfo.templateID,
+	}
+	err = a.updateChanClose(
 		chanPoint, func(chanClose *persistedChanClose) {
-			chanClose.closeInfo = &persistedCloseInfo{
-				vPackets:         closeInfo.vPackets,
-				pristineVPackets: pristineVPackets,
-				noAssetAllocs: extractNoAssetAllocs(
-					closeInfo.allocations,
-				),
-				assetOutputs: closeInfo.assetOutputs,
-				closeFee:     closeInfo.closeFee,
-				stxoFeatures: closeInfo.stxoFeatures,
-				templateID:   closeInfo.templateID,
+			if idx >= 0 && idx < len(chanClose.closeInfos) {
+				chanClose.closeInfos[idx] = persisted
+
+				return
 			}
+
+			chanClose.closeInfos = append(
+				chanClose.closeInfos, persisted,
+			)
 		},
 	)
 	if err != nil {
 		return fmt.Errorf("persist aux close info: %w", err)
 	}
 
-	a.closeInfo[chanPoint] = closeInfo
+	if idx >= 0 {
+		closeInfos[idx] = closeInfo
+	} else {
+		closeInfos = append(closeInfos, closeInfo)
+	}
+	a.closeInfos[chanPoint] = closeInfos
 
 	return nil
 }
 
-// currentCloseInfo returns the close info of the channel, from memory or,
-// after a restart, recovered from the persisted close state. Nil if there
-// is none.
-func (a *AuxChanCloser) currentCloseInfo(
-	chanPoint wire.OutPoint) (*assetCloseInfo, error) {
+// currentCloseInfos returns the close infos of the channel, from memory or,
+// after a restart, recovered from the persisted close state. Empty if there
+// are none.
+func (a *AuxChanCloser) currentCloseInfos(
+	chanPoint wire.OutPoint) ([]*assetCloseInfo, error) {
 
-	if closeInfo, ok := a.closeInfo[chanPoint]; ok {
-		return closeInfo, nil
+	if closeInfos, ok := a.closeInfos[chanPoint]; ok {
+		return closeInfos, nil
 	}
 
 	chanClose, err := a.loadChanClose(chanPoint)
 	if err != nil {
 		return nil, err
 	}
-	if chanClose.closeInfo == nil {
+	if len(chanClose.closeInfos) == 0 {
 		return nil, nil
 	}
 
-	closeInfo, err := recoverCloseInfo(chanClose.closeInfo)
-	if err != nil {
-		return nil, err
+	closeInfos := make([]*assetCloseInfo, 0, len(chanClose.closeInfos))
+	for _, saved := range chanClose.closeInfos {
+		closeInfo, err := recoverCloseInfo(saved)
+		if err != nil {
+			return nil, err
+		}
+
+		closeInfos = append(closeInfos, closeInfo)
 	}
 
-	a.closeInfo[chanPoint] = closeInfo
+	a.closeInfos[chanPoint] = closeInfos
 
-	return closeInfo, nil
+	return closeInfos, nil
 }
 
 // recoverCloseInfo reconstructs the close info of a channel from the
@@ -1565,29 +1728,29 @@ func (a *AuxChanCloser) FinalizeClose(desc types.AuxCloseDesc,
 		return nil
 	}
 
-	// The close info is in memory, or, if tapd was restarted between
-	// building it and the on-chain close confirmation, recovered from the
-	// persisted close state.
-	closeInfo, err := a.currentCloseInfo(desc.ChanPoint)
+	// The close infos are in memory, or, if tapd was restarted between
+	// building them and the on-chain close confirmation, recovered from
+	// the persisted close state.
+	closeInfos, err := a.currentCloseInfos(desc.ChanPoint)
 	if err != nil {
 		return fmt.Errorf("unable to load close info of "+
 			"ChannelPoint(%v): %w", desc.ChanPoint, err)
 	}
-	if closeInfo == nil {
+	if len(closeInfos) == 0 {
 		return fmt.Errorf("no close info found for ChannelPoint(%v)",
 			desc.ChanPoint)
 	}
 
 	// The asset state only applies to the close transaction it was
-	// built for, which carries the asset outputs at their indexes. A
-	// close info written before the asset outputs were recorded can't be
-	// checked.
-	if len(closeInfo.assetOutputs) > 0 &&
-		!closeInfo.matchesCloseTx(closeTx) {
-
+	// built for, which carries the asset outputs at their indexes and
+	// pays its other outputs to the BTC keys the exclusion proofs are
+	// built with. The peer may have completed any of the close
+	// transactions we signed.
+	closeInfo, btcAllocs := closeInfoForTx(closeInfos, closeTx)
+	if closeInfo == nil {
 		return fmt.Errorf("close tx %v of ChannelPoint(%v) doesn't "+
-			"carry the asset outputs of the close info",
-			closeTx.TxHash(), desc.ChanPoint)
+			"carry the outputs of any of the %d close infos",
+			closeTx.TxHash(), desc.ChanPoint, len(closeInfos))
 	}
 
 	// Before we finalize the close process, we'll make sure to also import
@@ -1645,14 +1808,7 @@ func (a *AuxChanCloser) FinalizeClose(desc types.AuxCloseDesc,
 
 	log.Infof("Finalizing close for ChannelPoint(%v): ", desc.ChanPoint)
 
-	defer delete(a.closeInfo, desc.ChanPoint)
-
-	// The BTC outputs of the confirmed transaction are what the exclusion
-	// proofs of the asset outputs are built against.
-	btcAllocs, err := btcCloseAllocations(closeTx, closeInfo)
-	if err != nil {
-		return fmt.Errorf("unable to match close tx outputs: %w", err)
-	}
+	defer delete(a.closeInfos, desc.ChanPoint)
 
 	// The close fee is known once the transaction is, which is what lnd
 	// reports it from. The fee recorded with the close info is what the

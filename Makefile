@@ -96,7 +96,7 @@ DOCKER_TOOLS = $(DOCKER) run \
   -v $$(pwd):/build taproot-assets-tools
 endif
 
-GO_VERSION = 1.27.3
+GO_VERSION = 1.27.5
 
 GREEN := "\\033[0;32m"
 NC := "\\033[0m"
@@ -287,11 +287,11 @@ itest-cc: build-itest-integrated clean-cc-itest-logs
 itest-cc-compat: build-itest-integrated clean-cc-itest-logs
 	@$(call print, "Running backward compatibility integration tests.")
 	date
-	CGO_ENABLED=0 $(GOTEST) ./itest/custom_channels -v -tags="$(ITEST_TAGS)" -test.run='TestBackwardsCompatChannels' -test.timeout=60m -logdir=regtest/.logs
+	CGO_ENABLED=0 $(GOTEST) ./itest/custom_channels -v -tags="$(ITEST_TAGS)" -test.run='TestBackwardsCompat' -test.timeout=60m -logdir=regtest/.logs
 
 build-compat-binary:
 	@$(call print, "Building compat binary for $(version).")
-	@scripts/build-compat-binary.sh $(version)
+	@scripts/build-compat-binary.sh $(version) $(lnd) $(lndclient)
 
 itest-cc-parallel: build-itest build-itest-cc-binary clean-cc-itest-logs
 	@$(call print, "Running custom channel integration tests in parallel.")

@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/lightninglabs/taproot-assets/authmailbox"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
@@ -229,4 +230,132 @@ func TestReadinessGateConcurrent(t *testing.T) {
 	// Unavailable rejection; no call may have produced any other error.
 	require.Equal(t, int32(50), dispatched+gated)
 	require.GreaterOrEqual(t, gated, int32(0))
+}
+
+// TestReadyGatedRegistrarGatesStreams asserts that every stream handler
+// registered through the readyGatedRegistrar is wrapped with the readiness
+// gate, and keeps its stream properties.
+func TestReadyGatedRegistrarGatesStreams(t *testing.T) {
+	t.Parallel()
+
+	r := NewRPCServer()
+
+	var handlerCalls int32
+	innerHandler := func(_ interface{}, _ grpc.ServerStream) error {
+		atomic.AddInt32(&handlerCalls, 1)
+		return nil
+	}
+
+	capture := &captureRegistrar{}
+	desc := &grpc.ServiceDesc{
+		ServiceName: "test.Service",
+		Streams: []grpc.StreamDesc{
+			{
+				StreamName:    "Stream",
+				Handler:       innerHandler,
+				ServerStreams: true,
+			},
+		},
+	}
+	newReadyGatedRegistrar(capture, r).RegisterService(desc, r)
+
+	require.NotNil(t, capture.desc)
+	require.Len(t, capture.desc.Streams, 1)
+
+	stream := capture.desc.Streams[0]
+	require.Equal(t, "Stream", stream.StreamName)
+	require.True(t, stream.ServerStreams)
+	require.False(t, stream.ClientStreams)
+
+	// Before the server is ready, the gate rejects the stream and the
+	// underlying handler is never reached.
+	requireUnavailable(t, stream.Handler(r, nil))
+	require.Equal(t, int32(0), atomic.LoadInt32(&handlerCalls))
+
+	// After the server is ready, the stream dispatches through to the real
+	// handler.
+	markReady(r)
+	require.NoError(t, stream.Handler(r, nil))
+	require.Equal(t, int32(1), atomic.LoadInt32(&handlerCalls))
+}
+
+// recordRegistrar is a grpc.ServiceRegistrar that records every ServiceDesc it
+// is asked to register.
+type recordRegistrar struct {
+	descs []*grpc.ServiceDesc
+}
+
+// RegisterService records the descriptor.
+//
+// NOTE: This is part of the grpc.ServiceRegistrar interface.
+func (c *recordRegistrar) RegisterService(desc *grpc.ServiceDesc,
+	_ interface{}) {
+
+	c.descs = append(c.descs, desc)
+}
+
+// TestRegisterWithGrpcServerGatesAllServices asserts that every unary method
+// and stream of every service the RPC server registers is gated on readiness,
+// so no call can reach a handler before Start has wired up its dependencies.
+func TestRegisterWithGrpcServerGatesAllServices(t *testing.T) {
+	t.Parallel()
+
+	r := NewRPCServer()
+
+	record := &recordRegistrar{}
+	require.NoError(t, r.RegisterWithGrpcServer(record))
+
+	services := make(map[string]struct{})
+	for _, desc := range record.descs {
+		services[desc.ServiceName] = struct{}{}
+
+		// The gate runs before the handler touches any of its
+		// arguments, so nil arguments are fine here.
+		for _, method := range desc.Methods {
+			_, err := method.Handler(
+				r, context.Background(), nil, nil,
+			)
+			requireUnavailable(t, err)
+		}
+
+		for _, stream := range desc.Streams {
+			requireUnavailable(t, stream.Handler(r, nil))
+		}
+	}
+
+	require.Contains(t, services, "taprpc.TaprootAssets")
+	require.Contains(t, services, "universerpc.Universe")
+}
+
+// TestMailboxGatedUntilStarted asserts that the mailbox service, registered
+// through a gate on the mailbox server's readiness, refuses calls with
+// Unavailable until the server is started, instead of reaching a handler
+// without its config.
+func TestMailboxGatedUntilStarted(t *testing.T) {
+	t.Parallel()
+
+	mbox := authmailbox.NewServer()
+	t.Cleanup(func() {
+		require.NoError(t, mbox.Stop())
+	})
+
+	capture := &captureRegistrar{}
+	require.NoError(t, mbox.RegisterWithGrpcServer(
+		NewGatedRegistrar(capture, mbox.CheckReady),
+	))
+
+	var info *grpc.MethodDesc
+	for i := range capture.desc.Methods {
+		if capture.desc.Methods[i].MethodName == "MailboxInfo" {
+			info = &capture.desc.Methods[i]
+		}
+	}
+	require.NotNil(t, info)
+
+	dec := func(interface{}) error { return nil }
+	_, err := info.Handler(capture.impl, context.Background(), dec, nil)
+	requireUnavailable(t, err)
+
+	require.NoError(t, mbox.Start(&authmailbox.ServerConfig{}))
+	require.NoError(t, mbox.CheckReady())
 }

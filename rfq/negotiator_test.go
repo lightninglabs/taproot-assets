@@ -2,6 +2,7 @@ package rfq
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"testing"
 	"time"
@@ -48,6 +49,9 @@ type mockPortfolioPilot struct {
 
 	// rateQueries records the asset rate queries received.
 	rateQueries []AssetRateQuery
+
+	// queryRate, if set, is the rate returned by QueryAssetRates.
+	queryRate fn.Option[rfqmsg.AssetRate]
 }
 
 // ResolveRequest returns the configured response.
@@ -71,11 +75,11 @@ func (s *mockPortfolioPilot) QueryAssetRates(_ context.Context,
 
 	s.rateQueries = append(s.rateQueries, query)
 
-	// Return a default asset rate for testing
-	return rfqmsg.AssetRate{
+	// Return the configured rate, or a default asset rate for testing.
+	return s.queryRate.UnwrapOr(rfqmsg.AssetRate{
 		Rate:   rfqmath.NewBigIntFixedPoint(1000, 0),
 		Expiry: time.Now().Add(time.Hour),
-	}, nil
+	}), nil
 }
 
 func (s *mockPortfolioPilot) Close() error {
@@ -442,6 +446,9 @@ func TestHandleIncomingQuoteRequestError(t *testing.T) {
 	pilotErr := errors.New("pilot failure")
 	assetSpec := asset.NewSpecifierFromId(asset.ID{8, 8, 8})
 
+	id, err := rfqmsg.NewID()
+	require.NoError(t, err)
+
 	testCases := []struct {
 		name    string
 		request rfqmsg.Request
@@ -450,7 +457,7 @@ func TestHandleIncomingQuoteRequestError(t *testing.T) {
 			name: "buy request",
 			request: &rfqmsg.BuyRequest{
 				Peer:           route.Vertex{9, 9, 9},
-				ID:             rfqmsg.ID{7, 7, 7},
+				ID:             id,
 				AssetSpecifier: assetSpec,
 				AssetMaxAmt:    123,
 			},
@@ -459,7 +466,7 @@ func TestHandleIncomingQuoteRequestError(t *testing.T) {
 			name: "sell request",
 			request: &rfqmsg.SellRequest{
 				Peer:           route.Vertex{9, 9, 9},
-				ID:             rfqmsg.ID{7, 7, 7},
+				ID:             id,
 				AssetSpecifier: assetSpec,
 				PaymentMaxAmt:  lnwire.MilliSatoshi(123),
 			},
@@ -537,15 +544,255 @@ func TestHandleIncomingQuoteRequestError(t *testing.T) {
 	}
 }
 
+// TestHandleIncomingQuoteRequestRateScale sends a reject, and no accept, to
+// the peer when the portfolio pilot accepts at a rate with a scale above
+// MaxRateScale.
+func TestHandleIncomingQuoteRequestRateScale(t *testing.T) {
+	t.Parallel()
+
+	peer := route.Vertex{9, 9, 9}
+	assetSpec := asset.NewSpecifierFromId(asset.ID{8, 8, 8})
+	expiry := time.Now().Add(time.Hour)
+
+	// The request ID must yield an SCID alias, as every ID we create does.
+	id, err := rfqmsg.NewID()
+	require.NoError(t, err)
+
+	buyReq := &rfqmsg.BuyRequest{
+		Peer:           peer,
+		ID:             id,
+		AssetSpecifier: assetSpec,
+		AssetMaxAmt:    123,
+	}
+	sellReq := &rfqmsg.SellRequest{
+		Peer:           peer,
+		ID:             id,
+		AssetSpecifier: assetSpec,
+		PaymentMaxAmt:  lnwire.MilliSatoshi(123),
+	}
+
+	testCases := []struct {
+		name       string
+		request    rfqmsg.Request
+		scale      uint8
+		wantReject bool
+	}{
+		{
+			name:    "buy rate at max scale",
+			request: buyReq,
+			scale:   rfqmsg.MaxRateScale,
+		},
+		{
+			name:       "buy rate above max scale",
+			request:    buyReq,
+			scale:      rfqmsg.MaxRateScale + 1,
+			wantReject: true,
+		},
+		{
+			name:    "sell rate at max scale",
+			request: sellReq,
+			scale:   rfqmsg.MaxRateScale,
+		},
+		{
+			name:       "sell rate above max scale",
+			request:    sellReq,
+			scale:      rfqmsg.MaxRateScale + 1,
+			wantReject: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The pilot accepts at 100k units per BTC, expressed at
+			// the test case's scale.
+			rate := rfqmsg.NewAssetRate(
+				rfqmath.NewBigIntFixedPoint(100_000, 0).ScaleTo(
+					tc.scale,
+				),
+				expiry,
+			)
+
+			outgoing := make(chan rfqmsg.OutgoingMsg, 2)
+			errChan := make(chan error, 1)
+
+			negotiator, err := NewNegotiator(NegotiatorCfg{
+				PortfolioPilot: &mockPortfolioPilot{
+					resp: NewAcceptResolveResp(
+						rate, fn.None[uint64](),
+					),
+				},
+				fetchChannel: func(_ context.Context,
+					_ asset.Specifier, peer *route.Vertex,
+					_ ChanIntention) (PeerChanMap, error) {
+
+					funded := []rfqmsg.JsonAssetUtxo{{}}
+					info := rfqmsg.JsonAssetChannel{
+						FundingAssets: funded,
+						RemoteBalance: 1,
+					}
+
+					return PeerChanMap{
+						*peer: {{AssetInfo: info}},
+					}, nil
+				},
+				OutgoingMessages: outgoing,
+				ErrChan:          errChan,
+			})
+			require.NoError(t, err)
+
+			err = negotiator.HandleIncomingQuoteRequest(
+				context.Background(), tc.request,
+			)
+			require.NoError(t, err)
+			negotiator.Wg.Wait()
+
+			var msg rfqmsg.OutgoingMsg
+			select {
+			case msg = <-outgoing:
+			default:
+				t.Fatalf("expected message on outgoing channel")
+			}
+
+			if !tc.wantReject {
+				_, ok := msg.(rfqmsg.Accept)
+				require.True(t, ok, "expected accept message")
+				require.Empty(t, errChan)
+
+				return
+			}
+
+			reject, ok := msg.(*rfqmsg.Reject)
+			require.True(t, ok, "expected reject message")
+			require.Equal(t, tc.request.MsgID(), reject.MsgID())
+			require.Equal(
+				t, rfqmsg.ErrUnknownReject, reject.Err.Val,
+			)
+			require.Empty(t, outgoing, "unexpected accept message")
+
+			select {
+			case err := <-errChan:
+				require.ErrorContains(
+					t, err, "scale 19 exceeds maximum",
+				)
+			default:
+				t.Fatalf("expected error on errChan")
+			}
+		})
+	}
+}
+
+// TestHandleIncomingQuoteRequestNonAliasScid makes sure a quote request whose
+// ID yields an SCID that isn't an alias is rejected, even if the portfolio
+// pilot would accept it.
+func TestHandleIncomingQuoteRequestNonAliasScid(t *testing.T) {
+	t.Parallel()
+
+	// The request ID's SCID is that of a confirmed channel.
+	var id rfqmsg.ID
+	chanID := lnwire.ShortChannelID{BlockHeight: 800_000, TxIndex: 1}
+	binary.BigEndian.PutUint64(id[24:], chanID.ToUint64())
+
+	rate := rfqmsg.NewAssetRate(
+		rfqmath.NewBigIntFixedPoint(100, 0), time.Now().Add(time.Hour),
+	)
+	assetSpec := asset.NewSpecifierFromId(asset.ID{8, 8, 8})
+
+	testCases := []struct {
+		name    string
+		request rfqmsg.Request
+	}{{
+		name: "buy request",
+		request: &rfqmsg.BuyRequest{
+			Peer:           route.Vertex{9, 9, 9},
+			ID:             id,
+			AssetSpecifier: assetSpec,
+			AssetMaxAmt:    123,
+		},
+	}, {
+		name: "sell request",
+		request: &rfqmsg.SellRequest{
+			Peer:           route.Vertex{9, 9, 9},
+			ID:             id,
+			AssetSpecifier: assetSpec,
+			PaymentMaxAmt:  lnwire.MilliSatoshi(123_000),
+		},
+	}}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			outgoing := make(chan rfqmsg.OutgoingMsg, 1)
+			errChan := make(chan error, 1)
+
+			negotiator, err := NewNegotiator(NegotiatorCfg{
+				PortfolioPilot: &mockPortfolioPilot{
+					resp: NewAcceptResolveResp(
+						rate, fn.None[uint64](),
+					),
+				},
+				fetchChannel: func(_ context.Context,
+					_ asset.Specifier, peer *route.Vertex,
+					_ ChanIntention) (PeerChanMap, error) {
+
+					funded := []rfqmsg.JsonAssetUtxo{{}}
+					info := rfqmsg.JsonAssetChannel{
+						FundingAssets: funded,
+						RemoteBalance: 1_000,
+					}
+
+					return PeerChanMap{
+						*peer: {{AssetInfo: info}},
+					}, nil
+				},
+				OutgoingMessages: outgoing,
+				ErrChan:          errChan,
+			})
+			require.NoError(t, err)
+
+			err = negotiator.HandleIncomingQuoteRequest(
+				context.Background(), tc.request,
+			)
+			require.NoError(t, err)
+			negotiator.Wg.Wait()
+
+			select {
+			case msg := <-outgoing:
+				reject, ok := msg.(*rfqmsg.Reject)
+				require.True(t, ok, "expected reject message")
+				require.Equal(t, id, reject.MsgID())
+				require.Contains(
+					t, reject.Err.Val.Msg, "not an alias",
+				)
+
+			default:
+				t.Fatalf("expected reject message on " +
+					"outgoing channel")
+			}
+
+			select {
+			case err := <-errChan:
+				require.ErrorContains(t, err, "not an alias")
+
+			default:
+				t.Fatalf("expected error on errChan")
+			}
+		})
+	}
+}
+
 // TestSellRequestChannelAdmission verifies that incoming sell quotes require
 // matching channel backing and that accepted fills are capped by it.
 func TestSellRequestChannelAdmission(t *testing.T) {
 	t.Parallel()
 
 	peer := route.Vertex{9, 8, 7}
+	id, err := rfqmsg.NewID()
+	require.NoError(t, err)
+
 	request := &rfqmsg.SellRequest{
 		Peer:           peer,
-		ID:             rfqmsg.ID{6, 5, 4},
+		ID:             id,
 		AssetSpecifier: asset.NewSpecifierFromId(asset.ID{3, 2, 1}),
 		PaymentMaxAmt:  lnwire.MilliSatoshi(3_000_000_000),
 	}
@@ -846,6 +1093,95 @@ func TestHandleOutgoingSellOrderSwapAmt(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			default:
 			}
+		})
+	}
+}
+
+// TestOutgoingRequestRateHintScale checks that an outgoing request carries
+// the portfolio pilot's rate hint only if its scale is at most MaxRateScale.
+func TestOutgoingRequestRateHintScale(t *testing.T) {
+	t.Parallel()
+
+	peer := route.Vertex{1, 2, 3}
+	assetSpec := asset.NewSpecifierFromId(asset.ID{4, 2})
+	expiry := time.Now().Add(time.Hour)
+
+	testCases := []struct {
+		name     string
+		scale    uint8
+		wantHint bool
+	}{
+		{
+			name:     "hint at max scale",
+			scale:    rfqmsg.MaxRateScale,
+			wantHint: true,
+		},
+		{
+			name:  "hint above max scale",
+			scale: rfqmsg.MaxRateScale + 1,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The pilot hints at 100k units per BTC, expressed at
+			// the test case's scale.
+			rate := rfqmsg.NewAssetRate(
+				rfqmath.NewBigIntFixedPoint(100_000, 0).ScaleTo(
+					tc.scale,
+				),
+				expiry,
+			)
+
+			outgoing := make(chan rfqmsg.OutgoingMsg, 2)
+			errChan := make(chan error, 2)
+
+			negotiator, err := NewNegotiator(NegotiatorCfg{
+				PortfolioPilot: &mockPortfolioPilot{
+					queryRate: fn.Some(rate),
+				},
+				OutgoingMessages: outgoing,
+				ErrChan:          errChan,
+				SendPriceHint:    true,
+			})
+			require.NoError(t, err)
+
+			ctx := context.Background()
+			buyOrder := BuyOrder{
+				AssetSpecifier: assetSpec,
+				AssetMaxAmt:    100,
+				Expiry:         expiry,
+				Peer:           fn.Some(peer),
+			}
+			_, err = negotiator.HandleOutgoingBuyOrder(
+				ctx, buyOrder,
+			)
+			require.NoError(t, err)
+
+			sellOrder := SellOrder{
+				AssetSpecifier: assetSpec,
+				PaymentMaxAmt:  100_000,
+				Expiry:         expiry,
+				Peer:           fn.Some(peer),
+			}
+			_, err = negotiator.HandleOutgoingSellOrder(
+				ctx, sellOrder,
+			)
+			require.NoError(t, err)
+
+			// Both requests are sent, carrying the hint only if
+			// its scale is within bounds.
+			buyReq, ok := (<-outgoing).(*rfqmsg.BuyRequest)
+			require.True(t, ok, "expected buy request")
+			require.Equal(
+				t, tc.wantHint, buyReq.AssetRateHint.IsSome(),
+			)
+
+			sellReq, ok := (<-outgoing).(*rfqmsg.SellRequest)
+			require.True(t, ok, "expected sell request")
+			require.Equal(
+				t, tc.wantHint, sellReq.AssetRateHint.IsSome(),
+			)
 		})
 	}
 }

@@ -819,6 +819,50 @@ func (q *Queries) QueryFederationUniSyncConfigs(ctx context.Context) ([]QueryFed
 	return items, nil
 }
 
+const QueryMultiverseLeafByKey = `-- name: QueryMultiverseLeafByKey :many
+SELECT smt_nodes.value AS universe_root_hash,
+       smt_nodes.sum AS universe_root_sum
+FROM multiverse_leaves l
+JOIN mssmt_nodes smt_nodes
+  ON l.leaf_node_key = smt_nodes.key AND
+     l.leaf_node_namespace = smt_nodes.namespace
+WHERE l.leaf_node_key = $1 AND
+      l.leaf_node_namespace = $2
+`
+
+type QueryMultiverseLeafByKeyParams struct {
+	LeafNodeKey       []byte
+	LeafNodeNamespace string
+}
+
+type QueryMultiverseLeafByKeyRow struct {
+	UniverseRootHash []byte
+	UniverseRootSum  int64
+}
+
+func (q *Queries) QueryMultiverseLeafByKey(ctx context.Context, arg QueryMultiverseLeafByKeyParams) ([]QueryMultiverseLeafByKeyRow, error) {
+	rows, err := q.db.QueryContext(ctx, QueryMultiverseLeafByKey, arg.LeafNodeKey, arg.LeafNodeNamespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []QueryMultiverseLeafByKeyRow
+	for rows.Next() {
+		var i QueryMultiverseLeafByKeyRow
+		if err := rows.Scan(&i.UniverseRootHash, &i.UniverseRootSum); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const QueryMultiverseLeaves = `-- name: QueryMultiverseLeaves :many
 SELECT r.namespace_root, r.proof_type, l.asset_id, l.group_key, 
        smt_nodes.value AS universe_root_hash, smt_nodes.sum AS universe_root_sum

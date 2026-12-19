@@ -1,10 +1,14 @@
 package authmailbox
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/lightninglabs/taproot-assets/internal/test"
+	"github.com/lightninglabs/taproot-assets/proof"
 	mboxrpc "github.com/lightninglabs/taproot-assets/taprpc/authmailboxrpc"
+	"github.com/lightningnetwork/lnd/keychain"
 	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
 )
@@ -109,4 +113,40 @@ func TestBoundedMessageQueueFIFOProperty(t *testing.T) {
 			t.Fatal("producer did not finish after queue drained")
 		}
 	})
+}
+
+// TestMultiSubscriptionClientStartFailure verifies that a mailbox client that
+// fails to start isn't kept, so that later calls for the same server URL
+// return an error instead of using the client's missing connection.
+func TestMultiSubscriptionClientStartFailure(t *testing.T) {
+	t.Parallel()
+
+	// The courier address parses, but its host can't form a gRPC target,
+	// so starting a mailbox client for it fails.
+	serverURL, err := proof.ParseCourierAddress(
+		"authmailbox+universerpc://a%25zz.example:443",
+	)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	receiverKey := keychain.KeyDescriptor{
+		PubKey: test.RandPubKey(t),
+	}
+	multiSub := NewMultiSubscription(ClientConfig{})
+
+	for i := 0; i < 2; i++ {
+		err = multiSub.Subscribe(
+			ctx, *serverURL, receiverKey, MessageFilter{},
+		)
+		require.ErrorContains(
+			t, err, "unable to create mailbox client",
+		)
+	}
+
+	_, err = multiSub.RemoveMessages(
+		ctx, *serverURL, receiverKey, []uint64{1},
+	)
+	require.ErrorContains(t, err, "no client for server")
+
+	require.NoError(t, multiSub.Stop())
 }

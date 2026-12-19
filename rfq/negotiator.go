@@ -11,6 +11,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/rfqmath"
 	"github.com/lightninglabs/taproot-assets/rfqmsg"
+	"github.com/lightningnetwork/lnd/aliasmgr"
 	"github.com/lightningnetwork/lnd/lnutils"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/routing/route"
@@ -104,27 +105,40 @@ type Negotiator struct {
 	*fn.ContextGuard
 }
 
+// newDefaultPortfolioPilot creates the built-in portfolio pilot, which prices
+// with the given price oracle.
+func newDefaultPortfolioPilot(oracle PriceOracle, sendPeerID bool,
+	acceptPriceDeviationPpm uint64) (PortfolioPilot, error) {
+
+	cfg := InternalPortfolioPilotConfig{
+		PriceOracle:                 oracle,
+		ForwardPeerIDToOracle:       sendPeerID,
+		AcceptPriceDeviationPpm:     acceptPriceDeviationPpm,
+		MinAssetRatesExpiryLifetime: minAssetRatesExpiryLifetime,
+	}
+	portfolioPilot, err := NewInternalPortfolioPilot(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("create internal portfolio pilot: %w",
+			err)
+	}
+
+	return &portfolioPilot, nil
+}
+
 // NewNegotiator creates a new quote negotiator.
 func NewNegotiator(cfg NegotiatorCfg) (*Negotiator, error) {
 	// If the portfolio pilot is not specified, then we will use the
 	// internal portfolio pilot.
 	if cfg.PortfolioPilot == nil {
-		// nolint: lll
-		cfgPortfolioPilot := InternalPortfolioPilotConfig{
-			PriceOracle:                 cfg.PriceOracle,
-			ForwardPeerIDToOracle:       cfg.SendPeerId,
-			AcceptPriceDeviationPpm:     cfg.AcceptPriceDeviationPpm,
-			MinAssetRatesExpiryLifetime: minAssetRatesExpiryLifetime,
-		}
-		portfolioPilot, err := NewInternalPortfolioPilot(
-			cfgPortfolioPilot,
+		portfolioPilot, err := newDefaultPortfolioPilot(
+			cfg.PriceOracle, cfg.SendPeerId,
+			cfg.AcceptPriceDeviationPpm,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("create internal portfolio "+
-				"pilot: %w", err)
+			return nil, err
 		}
 
-		cfg.PortfolioPilot = &portfolioPilot
+		cfg.PortfolioPilot = portfolioPilot
 	}
 
 	return &Negotiator{
@@ -147,7 +161,8 @@ func NewNegotiator(cfg NegotiatorCfg) (*Negotiator, error) {
 
 // getAssetRateHint queries the portfolio pilot for an asset rate hint based on
 // the provided order. Returns None if portfolio pilot is not configured, price
-// hints are disabled, or the query fails.
+// hints are disabled, the query fails, or the rate's scale exceeds
+// rfqmsg.MaxRateScale.
 func (n *Negotiator) getAssetRateHint(ctx context.Context, order Order,
 	assetAmount fn.Option[uint64],
 	paymentAmt fn.Option[lnwire.MilliSatoshi],
@@ -210,6 +225,16 @@ func (n *Negotiator) getAssetRateHint(ctx context.Context, order Order,
 		log.Warnf("Failed to query rate from portfolio pilot "+
 			"for outgoing request: (direction=%s, err=%v)",
 			direction.String(), err)
+		return fn.None[rfqmsg.AssetRate]()
+	}
+
+	// A peer drops a request carrying a rate with a scale above
+	// MaxRateScale, so we send the request without such a hint.
+	if assetRate.Rate.Scale > rfqmsg.MaxRateScale {
+		log.Warnf("Dropping rate hint from portfolio pilot for "+
+			"outgoing request: (direction=%s, scale=%d, "+
+			"max_scale=%d)", direction.String(),
+			assetRate.Rate.Scale, rfqmsg.MaxRateScale)
 		return fn.None[rfqmsg.AssetRate]()
 	}
 
@@ -370,6 +395,26 @@ func (n *Negotiator) HandleIncomingQuoteRequest(ctx context.Context,
 	// The portfolio pilot might be an external service, responses could be
 	// delayed.
 	n.Goroutine(func() error {
+		// The requester picks the request ID, and the SCID of the
+		// quote is derived from it. The quote's policy is looked up by
+		// that SCID, which lnd only accepts as an alias, and every ID
+		// we create ourselves yields one. We refuse any other SCID
+		// before a policy is registered for it, as it could otherwise
+		// be the SCID of one of our real channels.
+		id := request.MsgID()
+		scid := lnwire.NewShortChanIDFromInt(uint64(id.Scid()))
+		if !aliasmgr.IsAlias(scid) {
+			msg := rfqmsg.NewReject(
+				request.MsgPeer(), id, rfqmsg.NewRejectErr(
+					"request ID SCID is not an alias",
+				),
+			)
+			sendOutgoingMsg(msg)
+
+			return fmt.Errorf("quote request SCID %v is not an "+
+				"alias", scid)
+		}
+
 		var (
 			sellReq          *rfqmsg.SellRequest
 			maxRemoteBalance uint64
@@ -419,6 +464,21 @@ func (n *Negotiator) HandleIncomingQuoteRequest(ctx context.Context,
 		var acceptErr error
 		fillAmount := resp.FillAmount()
 		resp.WhenAccept(func(assetRate rfqmsg.AssetRate) {
+			// A peer drops an accept carrying a rate with a scale
+			// above MaxRateScale, so we reject the request instead.
+			if assetRate.Rate.Scale > rfqmsg.MaxRateScale {
+				acceptErr = fmt.Errorf("accepted asset rate "+
+					"scale %d exceeds maximum of %d",
+					assetRate.Rate.Scale,
+					rfqmsg.MaxRateScale)
+				msg := rfqmsg.NewReject(
+					request.MsgPeer(), request.MsgID(),
+					customRejectErr(acceptErr),
+				)
+				sendOutgoingMsg(msg)
+				return
+			}
+
 			if sellReq != nil {
 				fillAmount, acceptErr = backedSellRequestFill(
 					sellReq, assetRate, fillAmount,

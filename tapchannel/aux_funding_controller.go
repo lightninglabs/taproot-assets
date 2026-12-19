@@ -33,10 +33,10 @@ import (
 	"github.com/lightninglabs/taproot-assets/tapfreighter"
 	"github.com/lightninglabs/taproot-assets/tapnode"
 	"github.com/lightninglabs/taproot-assets/tappsbt"
+	"github.com/lightninglabs/taproot-assets/tapscript"
 	"github.com/lightninglabs/taproot-assets/tapsend"
 	"github.com/lightninglabs/taproot-assets/taptls"
 	"github.com/lightninglabs/taproot-assets/vm"
-	"github.com/lightningnetwork/lnd/channeldb"
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/funding"
 	"github.com/lightningnetwork/lnd/keychain"
@@ -130,6 +130,13 @@ const (
 	// fundingFlowSweepInterval is the interval at which expired funding
 	// flows are reclaimed.
 	fundingFlowSweepInterval = time.Minute
+
+	// maxPendingPeerMsgs is the maximum number of peer messages that may
+	// wait in the funding controller's message queue behind its single
+	// event loop. Peers control how fast messages arrive, so once the
+	// backlog is full, the oldest waiting message is dropped. With
+	// messages of at most 64 KB, this caps the backlog at about 64 MB.
+	maxPendingPeerMsgs = 1024
 )
 
 // ErrorReporter is used to report an error back to the caller and/or peer that
@@ -415,7 +422,9 @@ type FundingController struct {
 
 // NewFundingController creates a new instance of the FundingController.
 func NewFundingController(cfg FundingControllerCfg) *FundingController {
-	msgs := fn.NewConcurrentQueue[msgmux.PeerMsg](fn.DefaultQueueSize)
+	msgs := fn.NewConcurrentQueue[msgmux.PeerMsg](
+		fn.DefaultQueueSize, fn.WithMaxOverflow(maxPendingPeerMsgs),
+	)
 	msgs.Start()
 	return &FundingController{
 		cfg:               cfg,
@@ -674,63 +683,6 @@ func (p *pendingAssetFunding) addInputProofChunk(
 	}
 
 	return lfn.Ok(lfn.Some(*finalProof))
-}
-
-// ErrNegotiatedChanCfgRequired is returned when we require our peer to derive
-// the initial commitment from the negotiated channel configs but the peer
-// doesn't signal support for it.
-var ErrNegotiatedChanCfgRequired = errors.New("peer does not support " +
-	"deriving the initial commitment from the negotiated channel configs")
-
-// useNegotiatedChanCfg decides whether the initial commitment of a channel with
-// a peer is derived from the negotiated local and remote channel configs. Both
-// parties must derive the very same commitment, so if the peer doesn't signal
-// the feature we fall back to the zeroed configs that older versions used. If
-// we require the feature, a peer that lacks it is rejected.
-func useNegotiatedChanCfg(local, peer lnwire.FeatureVector) (bool, error) {
-	if peer.HasFeature(tapfeatures.NegotiatedChanCfgOptional) {
-		return true, nil
-	}
-
-	if local.RequiresFeature(tapfeatures.NegotiatedChanCfgOptional) {
-		return false, ErrNegotiatedChanCfgRequired
-	}
-
-	return false, nil
-}
-
-// applyNegotiatedChanCfg makes sure the channel configs in the given aux
-// channel state match what our peer uses to derive the initial commitment.
-// Older peers derive it from zeroed channel configs, so if the peer doesn't
-// signal the feature we zero them as well to arrive at the very same commitment
-// transaction. If we require the feature, such a peer is rejected.
-func (f *FundingController) applyNegotiatedChanCfg(peerPub btcec.PublicKey,
-	openChan *lnwallet.AuxChanState) error {
-
-	peerKey := peerPub.SerializeCompressed()
-	peerFeatures := f.cfg.AuxChanNegotiator.GetPeerFeatures(
-		route.Vertex(peerKey),
-	)
-
-	useCfg, err := useNegotiatedChanCfg(
-		tapfeatures.LocalFeatures(), peerFeatures,
-	)
-	if err != nil {
-		return err
-	}
-
-	if useCfg {
-		return nil
-	}
-
-	log.Infof("Peer %x doesn't signal %v, deriving initial commitment "+
-		"from zeroed channel configs", peerKey,
-		tapfeatures.NegotiatedChanCfgOptional)
-
-	openChan.LocalChanCfg = channeldb.ChannelConfig{}
-	openChan.RemoteChanCfg = channeldb.ChannelConfig{}
-
-	return nil
 }
 
 // ErrSplitTreeV1Required is returned when the peer of a new asset channel
@@ -1963,6 +1915,16 @@ func (f *FundingController) processFundingMsg(ctx context.Context,
 			return tempPID, nil
 		}
 
+		// All funding leaves are known now, so we can check that
+		// they carry the script keys the channel spend path expects.
+		err = validateFundingScriptKeys(fundingCommitmentAssets(
+			assetFunding.fundingAssetCommitment,
+		))
+		if err != nil {
+			return tempPID, fmt.Errorf("invalid funding output: "+
+				"%w", err)
+		}
+
 		// Now that we've validated the funding input and output
 		// proofs, we'll send an accept to the remote party.
 		assetAck := cmsg.NewAssetFundingAck(tempPID, true)
@@ -2485,17 +2447,6 @@ func (f *FundingController) chanFunder() {
 				continue
 			}
 
-			err = f.applyNegotiatedChanCfg(
-				fundingFlow.peerPub, &req.openChan,
-			)
-			if err != nil {
-				f.cfg.ErrReporter.ReportError(
-					ctxc, fundingFlow.peerPub, pid, err,
-				)
-				req.errChan <- err
-				continue
-			}
-
 			fundingDesc, err := fundingFlow.toAuxFundingDesc(
 				req, decimalDisplay, groupKey,
 			)
@@ -2888,7 +2839,15 @@ func validateFundingProofs(ctx context.Context, vCtx proof.VerifierCtx,
 			len(seenAssetKeys), len(expectedAssetKeys))
 	}
 
-	return nil
+	// With the full set of funding leaves verified, check that they carry
+	// the script keys the channel spend path expects.
+	fundingAssets := fn.Map(
+		outputs, func(o *cmsg.AssetOutput) *asset.Asset {
+			return &o.Proof.Val.Asset
+		},
+	)
+
+	return validateFundingScriptKeys(fundingAssets)
 }
 
 // fundingAssetKey uniquely identifies an asset leaf within a funding
@@ -2927,6 +2886,85 @@ func expectedFundingAssetKeys(
 	}
 
 	return assetKeys
+}
+
+// fundingCommitmentAssets returns the funding assets committed to by a
+// funding commitment, leaving out alt leaves.
+func fundingCommitmentAssets(
+	commit *commitment.TapCommitment) []*asset.Asset {
+
+	committedAssets := commit.CommittedAssets()
+	fundingAssets := make([]*asset.Asset, 0, len(committedAssets))
+	for _, committedAsset := range committedAssets {
+		if committedAsset.IsAltLeaf() {
+			continue
+		}
+
+		fundingAssets = append(fundingAssets, committedAsset)
+	}
+
+	return fundingAssets
+}
+
+// expectedFundingScriptKey returns the script key a funding asset leaf of the
+// given asset ID must carry. A channel holding a single asset ID uses the
+// shared OP_TRUE funding script tree, a channel holding several asset IDs uses
+// the per asset ID unique tree. This mirrors how the funding leaves are spent
+// again later on (see signCommitVirtualPackets).
+func expectedFundingScriptKey(assetID asset.ID,
+	uniqueKeys bool) (*btcec.PublicKey, error) {
+
+	if !uniqueKeys {
+		return tapscript.NewChannelFundingScriptTree().TaprootKey, nil
+	}
+
+	scriptTree, err := tapscript.NewChannelFundingScriptTreeUniqueID(
+		assetID,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return scriptTree.TaprootKey, nil
+}
+
+// validateFundingScriptKeys requires every funding asset leaf to carry the
+// funding script key the channel spend path expects for it. Commitment,
+// cooperative close and sweep transactions all spend the funding leaves with
+// the OP_TRUE control block of the funding script trees, so a leaf under any
+// other script key would leave the channel assets unspendable at every close.
+func validateFundingScriptKeys(fundingAssets []*asset.Asset) error {
+	assetIDs := make(map[asset.ID]struct{}, len(fundingAssets))
+	for _, fundingAsset := range fundingAssets {
+		assetIDs[fundingAsset.ID()] = struct{}{}
+	}
+	uniqueKeys := len(assetIDs) > 1
+
+	for idx, fundingAsset := range fundingAssets {
+		scriptKey := fundingAsset.ScriptKey.PubKey
+		if scriptKey == nil {
+			return fmt.Errorf("funding asset %d has no script key",
+				idx)
+		}
+
+		expectedKey, err := expectedFundingScriptKey(
+			fundingAsset.ID(), uniqueKeys,
+		)
+		if err != nil {
+			return fmt.Errorf("unable to derive funding script "+
+				"key: %w", err)
+		}
+
+		actualKey := schnorr.SerializePubKey(scriptKey)
+		wantKey := schnorr.SerializePubKey(expectedKey)
+		if !bytes.Equal(actualKey, wantKey) {
+			return fmt.Errorf("funding asset %d carries script "+
+				"key %x, expected funding script key %x", idx,
+				actualKey, wantKey)
+		}
+	}
+
+	return nil
 }
 
 // validateConfirmedFunding binds the funding proof suffixes stored in the
@@ -3289,7 +3327,13 @@ func validateConfirmedFundingProofs(channel lnwallet.AuxChanState,
 		seenAssetKeys[assetKey] = struct{}{}
 	}
 
-	return nil
+	fundingAssets := fn.Map(
+		outputs, func(o *cmsg.AssetOutput) *asset.Asset {
+			return &o.Proof.Val.Asset
+		},
+	)
+
+	return validateFundingScriptKeys(fundingAssets)
 }
 
 // checkFundingCommitmentRoot reconstructs the funding commitment from the

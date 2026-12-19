@@ -399,6 +399,36 @@ func waitForAtLeastNTxsInMempool(m *miner.HarnessMiner, n int,
 	}
 }
 
+// mineSweeps mines numBlocks blocks and returns the hashes of the numTxs
+// transactions they confirm. Sweeps can be published together or a block
+// apart, so until numTxs transactions have confirmed, it waits for at least
+// one transaction in the mempool before mining each block. The hashes are
+// taken from the mined blocks, as the sweeper may replace a sweep before it
+// confirms.
+func mineSweeps(t *ccHarnessTest, net *itest.IntegratedNetworkHarness,
+	numBlocks, numTxs int, timeout time.Duration) []chainhash.Hash {
+
+	t.t.Helper()
+
+	var txids []chainhash.Hash
+	for i := 0; i < numBlocks; i++ {
+		if len(txids) < numTxs {
+			_, err := waitForAtLeastNTxsInMempool(
+				net.Miner, 1, timeout,
+			)
+			require.NoError(t.t, err)
+		}
+
+		block := mineBlocks(t, net, 1, 0)[0]
+		for _, tx := range block.Transactions[1:] {
+			txids = append(txids, tx.TxHash())
+		}
+	}
+	require.Len(t.t, txids, numTxs)
+
+	return txids
+}
+
 // assertTxInBlock asserts that a transaction with the given hash is included
 // in the block.
 func assertTxInBlock(t *ccHarnessTest, block *wire.MsgBlock,

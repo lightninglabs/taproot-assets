@@ -215,6 +215,10 @@ adjustment, etc. When an external pilot is configured, it is the only check on
 the prices the node quotes and accepts; see the
 [portfolio pilot guide](portfolio_pilot.md#safety).
 
+The price oracle settings are deprecated. In a future release, tapd will price
+RFQ trades only through a portfolio pilot; see the
+[portfolio pilot guide](portfolio_pilot.md).
+
 ### Rate Tolerance
 
 When verifying a peer's Accept, the internal portfolio pilot uses

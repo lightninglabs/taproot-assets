@@ -33,6 +33,12 @@ import (
 	"golang.org/x/exp/maps"
 )
 
+// htlcSigHashDefault states whether the second-level HTLC transactions of an
+// asset channel use SigHashDefault. tapd's aux signer never asks lnd for that
+// mode, so they keep the standard sighash flags of the channel type, and the
+// dust limit of an HTLC is computed for those.
+const htlcSigHashDefault = false
+
 // DecodedDescriptor is a wrapper around a PaymentDescriptor that also includes
 // the decoded asset balances of the HTLC to avoid multiple decoding round
 // trips.
@@ -431,6 +437,7 @@ func SanityCheckAmounts(ourBalance, theirBalance btcutil.Amount,
 		if !lnwallet.HtlcIsDust(
 			chanType, false, whoseCommit, feePerKw,
 			entry.Amount.ToSatoshis(), dustLimit,
+			htlcSigHashDefault,
 		) {
 
 			numHTLCs++
@@ -440,6 +447,7 @@ func SanityCheckAmounts(ourBalance, theirBalance btcutil.Amount,
 		if !lnwallet.HtlcIsDust(
 			chanType, true, whoseCommit, feePerKw,
 			entry.Amount.ToSatoshis(), dustLimit,
+			htlcSigHashDefault,
 		) {
 
 			numHTLCs++
@@ -452,6 +460,7 @@ func SanityCheckAmounts(ourBalance, theirBalance btcutil.Amount,
 		isDust := lnwallet.HtlcIsDust(
 			chanType, false, whoseCommit, feePerKw,
 			entry.Amount.ToSatoshis(), dustLimit,
+			htlcSigHashDefault,
 		)
 		if rfqmsg.Sum(entry.AssetBalances) > 0 && isDust {
 			return false, false, fmt.Errorf("outgoing HTLC asset "+
@@ -467,6 +476,7 @@ func SanityCheckAmounts(ourBalance, theirBalance btcutil.Amount,
 		isDust := lnwallet.HtlcIsDust(
 			chanType, true, whoseCommit, feePerKw,
 			entry.Amount.ToSatoshis(), dustLimit,
+			htlcSigHashDefault,
 		)
 		if rfqmsg.Sum(entry.AssetBalances) > 0 && isDust {
 			return false, false, fmt.Errorf("incoming HTLC asset "+
@@ -858,7 +868,7 @@ func CreateAllocations(chanState lnwallet.AuxChanState, ourBalance,
 		isDust := lnwallet.HtlcIsDust(
 			chanState.ChanType, isIncoming, whoseCommit,
 			filteredView.FeePerKw, htlc.Amount.ToSatoshis(),
-			dustLimit,
+			dustLimit, htlcSigHashDefault,
 		)
 		if isDust {
 			// We need to error out, as a dust HTLC carrying assets
@@ -955,7 +965,7 @@ func CreateAllocations(chanState lnwallet.AuxChanState, ourBalance,
 		isDust := lnwallet.HtlcIsDust(
 			chanState.ChanType, isIncoming, whoseCommit,
 			filteredView.FeePerKw, htlc.Amount.ToSatoshis(),
-			dustLimit,
+			dustLimit, htlcSigHashDefault,
 		)
 		if isDust {
 			return nil
@@ -1464,15 +1474,24 @@ func createSecondLevelHtlcAllocations(chanType channeldb.ChannelType,
 // CreateSecondLevelHtlcPackets creates the virtual packets for the second level
 // HTLC.
 func CreateSecondLevelHtlcPackets(chanState lnwallet.AuxChanState,
-	commitTx *wire.MsgTx, htlcAmt btcutil.Amount,
-	keys lnwallet.CommitmentKeyRing, chainParams *address.ChainParams,
-	htlcOutputs []*cmsg.AssetOutput, htlcTimeout fn.Option[uint32],
-	htlcIndex uint64) ([]*tappsbt.VPacket, []*tapsend.Allocation, error) {
+	whoseCommit lntypes.ChannelParty, commitTx *wire.MsgTx,
+	htlcAmt btcutil.Amount, keys lnwallet.CommitmentKeyRing,
+	chainParams *address.ChainParams, htlcOutputs []*cmsg.AssetOutput,
+	htlcTimeout fn.Option[uint32], htlcIndex uint64) ([]*tappsbt.VPacket,
+	[]*tapsend.Allocation, error) {
+
+	// The second-level transaction pays the owner of the commitment, so
+	// the CSV delay must come from the commitment owner's channel config,
+	// mirroring what lnd does for the second-level BTC transactions.
+	csvDelay := uint32(chanState.LocalChanCfg.CsvDelay)
+	if whoseCommit.IsRemote() {
+		csvDelay = uint32(chanState.RemoteChanCfg.CsvDelay)
+	}
 
 	allocations, err := createSecondLevelHtlcAllocations(
 		chanState.ChanType, chanState.IsInitiator,
-		htlcOutputs, htlcAmt, uint32(chanState.LocalChanCfg.CsvDelay),
-		keys, fn.None[uint32](), htlcTimeout, htlcIndex,
+		htlcOutputs, htlcAmt, csvDelay, keys, fn.None[uint32](),
+		htlcTimeout, htlcIndex,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -1517,17 +1536,17 @@ func CreateSecondLevelHtlcPackets(chanState lnwallet.AuxChanState,
 // CreateSecondLevelHtlcTx creates the auxiliary leaf for a successful or timed
 // out second level HTLC transaction.
 func CreateSecondLevelHtlcTx(chanState lnwallet.AuxChanState,
-	commitTx *wire.MsgTx, htlcAmt btcutil.Amount,
-	keys lnwallet.CommitmentKeyRing, chainParams *address.ChainParams,
-	htlcOutputs []*cmsg.AssetOutput, htlcTimeout fn.Option[uint32],
-	htlcIndex uint64, stxoFeatures STXOFeatures) (input.AuxTapLeaf,
-	error) {
+	whoseCommit lntypes.ChannelParty, commitTx *wire.MsgTx,
+	htlcAmt btcutil.Amount, keys lnwallet.CommitmentKeyRing,
+	chainParams *address.ChainParams, htlcOutputs []*cmsg.AssetOutput,
+	htlcTimeout fn.Option[uint32], htlcIndex uint64,
+	stxoFeatures STXOFeatures) (input.AuxTapLeaf, error) {
 
 	none := input.NoneTapLeaf()
 
 	vPackets, allocations, err := CreateSecondLevelHtlcPackets(
-		chanState, commitTx, htlcAmt, keys, chainParams, htlcOutputs,
-		htlcTimeout, htlcIndex,
+		chanState, whoseCommit, commitTx, htlcAmt, keys, chainParams,
+		htlcOutputs, htlcTimeout, htlcIndex,
 	)
 	if err != nil {
 		return none, fmt.Errorf("error creating second level HTLC "+
@@ -1737,7 +1756,7 @@ func assetToInteractiveVOutput(a asset.Asset, version asset.Version,
 	proofDeliveryUrl, err := lfn.MapOptionZ(
 		shutdownMsg.ProofDeliveryAddr.ValOpt(),
 		func(u []byte) lfn.Result[*url.URL] {
-			proofDeliveryUrl, err := url.Parse(string(u))
+			proofDeliveryUrl, err := parseProofDeliveryAddr(u)
 			if err != nil {
 				return lfn.Err[*url.URL](fmt.Errorf("unable "+
 					"to parse proof delivery address: %w",
@@ -1767,6 +1786,30 @@ func assetToInteractiveVOutput(a asset.Asset, version asset.Version,
 		ScriptKey:               asset.NewScriptKey(&scriptKey),
 		ProofDeliveryAddress:    proofDeliveryUrl,
 	}, nil
+}
+
+// parseProofDeliveryAddr parses a proof delivery address sent in a shutdown
+// message. The address ends up in the co-op close virtual packets, which are
+// persisted with the address encoded as its string form and decoded with
+// url.ParseRequestURI. An address is therefore only accepted if both the
+// address itself and its string form parse with that function, so that it
+// can always be read back.
+func parseProofDeliveryAddr(addr []byte) (*url.URL, error) {
+	u, err := url.ParseRequestURI(string(addr))
+	if err != nil {
+		return nil, err
+	}
+
+	// The string form of a parsed URL doesn't always parse again, for
+	// example if it contains escaped characters that are only accepted in
+	// their unescaped form.
+	_, err = url.ParseRequestURI(u.String())
+	if err != nil {
+		return nil, fmt.Errorf("unable to parse encoded address: %w",
+			err)
+	}
+
+	return u, nil
 }
 
 // InPlaceCustomCommitSort performs an in-place sort of a transaction, given a

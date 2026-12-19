@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -538,18 +539,22 @@ func randProof(t *testing.T, outputIndex int, tx *wire.MsgTx,
 
 	return randProofWithScriptKey(
 		t, outputIndex, tx, genesis, addr,
-		asset.NewScriptKey(&addr.ScriptKey),
+		asset.NewScriptKey(&addr.ScriptKey), addr.Amount, false,
 	)
 }
 
+// randProofWithScriptKey returns a proof for the asset of the address. If
+// anchored, the output of the transaction commits to the asset under the keys
+// of the address, as the output of a V2 address receive does.
 func randProofWithScriptKey(t *testing.T, outputIndex int, tx *wire.MsgTx,
 	genesis *asset.Genesis, addr *address.AddrWithKeyInfo,
-	scriptKey asset.ScriptKey) *proof.AnnotatedProof {
+	scriptKey asset.ScriptKey, amount uint64,
+	anchored bool) *proof.AnnotatedProof {
 
 	a := asset.Asset{
 		Version:   asset.V0,
 		Genesis:   *genesis,
-		Amount:    addr.Amount,
+		Amount:    amount,
 		ScriptKey: scriptKey,
 		PrevWitnesses: []asset.Witness{
 			{
@@ -563,6 +568,40 @@ func randProofWithScriptKey(t *testing.T, outputIndex int, tx *wire.MsgTx,
 		}
 	}
 
+	ac, err := commitment.NewAssetCommitment(&a)
+	require.NoError(t, err)
+	tc, err := commitment.NewTapCommitment(nil, ac)
+	require.NoError(t, err)
+
+	inclusionProof := proof.TaprootProof{
+		InternalKey: test.RandPubKey(t),
+		OutputIndex: uint32(outputIndex),
+	}
+	if anchored {
+		_, assetProof, err := tc.Proof(
+			a.TapCommitmentKey(), a.AssetCommitmentKey(),
+		)
+		require.NoError(t, err)
+
+		_, siblingHash, err := commitment.MaybeEncodeTapscriptPreimage(
+			addr.TapscriptSibling,
+		)
+		require.NoError(t, err)
+
+		anchorKey := &addr.InternalKey
+		root := tc.TapscriptRoot(siblingHash)
+		pkScript, err := txscript.PayToTaprootScript(
+			txscript.ComputeTaprootOutputKey(anchorKey, root[:]),
+		)
+		require.NoError(t, err)
+		tx.TxOut[outputIndex].PkScript = pkScript
+
+		inclusionProof.InternalKey = anchorKey
+		inclusionProof.CommitmentProof = &proof.CommitmentProof{
+			Proof: *assetProof,
+		}
+	}
+
 	// The tip carries block context: a genesis-shaped file has no
 	// asset-bearing input to watch, so the receive stakes on the
 	// tip's confirmation instead, and a file without it is refused.
@@ -571,14 +610,11 @@ func randProofWithScriptKey(t *testing.T, outputIndex int, tx *wire.MsgTx,
 		BlockHeader: wire.BlockHeader{
 			Timestamp: time.Unix(rand.Int63(), 0),
 		},
-		BlockHeight:   1,
-		AnchorTx:      *tx,
-		TxMerkleProof: proof.TxMerkleProof{},
-		Asset:         a,
-		InclusionProof: proof.TaprootProof{
-			InternalKey: test.RandPubKey(t),
-			OutputIndex: uint32(outputIndex),
-		},
+		BlockHeight:    1,
+		AnchorTx:       *tx,
+		TxMerkleProof:  proof.TxMerkleProof{},
+		Asset:          a,
+		InclusionProof: inclusionProof,
 	}
 
 	f, err := proof.NewFile(proof.V0, *p)
@@ -586,11 +622,6 @@ func randProofWithScriptKey(t *testing.T, outputIndex int, tx *wire.MsgTx,
 
 	var buf bytes.Buffer
 	require.NoError(t, f.Encode(&buf))
-
-	ac, err := commitment.NewAssetCommitment(&a)
-	require.NoError(t, err)
-	tc, err := commitment.NewTapCommitment(nil, ac)
-	require.NoError(t, err)
 
 	op := wire.OutPoint{
 		Hash:  tx.TxHash(),
@@ -636,9 +667,10 @@ func insertAssetInfo(t *testing.T, ctx context.Context, quit <-chan struct{},
 					ctx, newAsset.Genesis,
 					newAsset.GroupKey,
 				)
-				require.NoError(t, err)
-
-			default:
+				if err != nil {
+					t.Errorf("unable to insert asset "+
+						"genesis: %v", err)
+				}
 			}
 		}
 	}()
@@ -747,6 +779,16 @@ type v2Receiver struct {
 // newV2Receiver starts a mock auth mailbox server and inserts a V2 address
 // that uses it as its proof courier into the address book.
 func newV2Receiver(h *custodianHarness) *v2Receiver {
+	return newV2ReceiverWhere(h, func(*address.AddrWithKeyInfo) bool {
+		return true
+	})
+}
+
+// newV2ReceiverWhere is newV2Receiver for a random address that satisfies the
+// given predicate.
+func newV2ReceiverWhere(h *custodianHarness,
+	accept func(*address.AddrWithKeyInfo) bool) *v2Receiver {
+
 	t := h.t
 	ctxb := context.Background()
 
@@ -758,16 +800,22 @@ func newV2Receiver(h *custodianHarness) *v2Receiver {
 	receiverKey, err := h.keyRing.DeriveNextTaprootAssetKey(ctxb)
 	require.NoError(t, err)
 
-	addr, genesis := randAddrV2(h, url.URL{
-		Scheme: proof.AuthMailboxUniRpcCourierType,
-		Host:   server.ListenAddr,
-	}, asset.ScriptKey{
-		PubKey: receiverKey.PubKey,
-		TweakedScriptKey: &asset.TweakedScriptKey{
-			RawKey: receiverKey,
-			Type:   asset.ScriptKeyBip86,
-		},
-	})
+	var (
+		addr    *address.AddrWithKeyInfo
+		genesis *asset.Genesis
+	)
+	for addr == nil || !accept(addr) {
+		addr, genesis = randAddrV2(h, url.URL{
+			Scheme: proof.AuthMailboxUniRpcCourierType,
+			Host:   server.ListenAddr,
+		}, asset.ScriptKey{
+			PubKey: receiverKey.PubKey,
+			TweakedScriptKey: &asset.TweakedScriptKey{
+				RawKey: receiverKey,
+				Type:   asset.ScriptKeyBip86,
+			},
+		})
+	}
 
 	err = h.tapdbBook.InsertAddrs(ctxb, *addr)
 	require.NoError(t, err)
@@ -781,12 +829,31 @@ func newV2Receiver(h *custodianHarness) *v2Receiver {
 	}
 }
 
-// newTransfer adds a block holding a new transaction to the chain bridge at the
-// given height, delivers a proof for the address's asset anchored in that
-// transaction to the courier, and returns the proof and a send fragment for the
-// transfer.
+// newZeroAmountV2Receiver is newV2Receiver for an address without an amount,
+// for which the sender picks the amount of each output. Only an address of a
+// normal asset can be without one. The predicate sees each candidate address
+// before it is stored, so it clears the amount there.
+func newZeroAmountV2Receiver(h *custodianHarness) *v2Receiver {
+	return newV2ReceiverWhere(h, func(addr *address.AddrWithKeyInfo) bool {
+		addr.Amount = 0
+
+		return addr.AssetType() == asset.Normal
+	})
+}
+
+// newTransfer is newTransferOf for the address's asset and amount.
 func (r *v2Receiver) newTransfer(height uint32) (*proof.SendFragment,
 	*proof.AnnotatedProof) {
+
+	return r.newTransferOf(height, r.genesis, r.addr.Amount)
+}
+
+// newTransferOf adds a block holding a new transaction to the chain bridge at
+// the given height, delivers a proof for the given amount of the given asset
+// anchored in that transaction to the courier, and returns the proof and a
+// send fragment for the transfer.
+func (r *v2Receiver) newTransferOf(height uint32, genesis *asset.Genesis,
+	amount uint64) (*proof.SendFragment, *proof.AnnotatedProof) {
 
 	t := r.h.t
 
@@ -805,12 +872,13 @@ func (r *v2Receiver) newTransfer(height uint32) (*proof.SendFragment,
 
 	derivationMethod := asset.ScriptKeyDerivationUniquePedersen
 	outScriptKey, err := asset.DeriveUniqueScriptKey(
-		r.addr.ScriptKey, r.genesis.ID(), derivationMethod,
+		r.addr.ScriptKey, genesis.ID(), derivationMethod,
 	)
 	require.NoError(t, err)
 
 	mockProof := randProofWithScriptKey(
-		t, outputIdx, tx.Tx, r.genesis, r.addr, outScriptKey,
+		t, outputIdx, tx.Tx, genesis, r.addr, outScriptKey, amount,
+		true,
 	)
 	err = r.h.courier.DeliverProof(
 		context.Background(), proof.Recipient{}, mockProof, nil,
@@ -826,11 +894,13 @@ func (r *v2Receiver) newTransfer(height uint32) (*proof.SendFragment,
 			Index: uint32(outputIdx),
 		},
 		Outputs: map[asset.ID]proof.SendOutput{
-			r.genesis.ID(): {
-				Amount:           r.addr.Amount,
+			genesis.ID(): {
+				Amount:           amount,
 				DerivationMethod: derivationMethod,
 			},
 		},
+		TaprootAssetRoot: mockProof.AssetSnapshot.ScriptRoot.
+			TapscriptRoot(nil),
 	}
 
 	return fragment, mockProof
@@ -866,6 +936,166 @@ func (r *v2Receiver) storeFragment(
 // the receiver's subscription.
 func (r *v2Receiver) sendFragment(fragment *proof.SendFragment) {
 	r.server.PublishMessage(r.storeFragment(fragment))
+}
+
+// newUndisclosedTransfer is newTransfer for a transfer whose anchor output
+// also commits to an asset that no proof discloses. The proof file also holds
+// the previous state of the transferred asset, so that the transfer proof can
+// be inserted into the universe.
+func (r *v2Receiver) newUndisclosedTransfer(
+	height uint32) (*proof.SendFragment, *proof.AnnotatedProof) {
+
+	t := r.h.t
+
+	outputIdx, tx := randWalletTx(nil)
+	block := &wire.MsgBlock{
+		Header: wire.BlockHeader{
+			Version:    1,
+			PrevBlock:  test.RandHash(),
+			MerkleRoot: test.RandHash(),
+			Timestamp:  time.Now(),
+		},
+		Transactions: []*wire.MsgTx{{}, tx.Tx},
+	}
+	r.h.chainBridge.SetBlock(block.BlockHash(), block)
+	r.h.chainBridge.SetBlockHeight(block.BlockHash(), height)
+
+	derivationMethod := asset.ScriptKeyDerivationUniquePedersen
+	outScriptKey, err := asset.DeriveUniqueScriptKey(
+		r.addr.ScriptKey, r.genesis.ID(), derivationMethod,
+	)
+	require.NoError(t, err)
+
+	var groupKey *asset.GroupKey
+	if r.addr.GroupKey != nil {
+		groupKey = &asset.GroupKey{GroupPubKey: *r.addr.GroupKey}
+	}
+
+	prevKey := test.RandPubKey(t)
+	prevAsset := asset.Asset{
+		Version:   asset.V0,
+		Genesis:   *r.genesis,
+		Amount:    r.addr.Amount,
+		ScriptKey: asset.NewScriptKey(prevKey),
+		PrevWitnesses: []asset.Witness{{
+			PrevID: &asset.PrevID{},
+		}},
+		GroupKey: groupKey,
+	}
+	prevTx := wire.NewMsgTx(2)
+	prevTx.AddTxIn(&wire.TxIn{PreviousOutPoint: test.RandOp(t)})
+	prevTx.AddTxOut(&wire.TxOut{Value: 1000, PkScript: test.RandBytes(34)})
+	prevProof := proof.Proof{
+		BlockHeader: wire.BlockHeader{
+			Timestamp: time.Unix(rand.Int63(), 0),
+		},
+		BlockHeight: height - 1,
+		AnchorTx:    *prevTx,
+		Asset:       prevAsset,
+		InclusionProof: proof.TaprootProof{
+			InternalKey: test.RandPubKey(t),
+		},
+	}
+
+	// The transfer spends the anchor output of the previous state.
+	prevOp := wire.OutPoint{Hash: prevTx.TxHash()}
+	tx.Tx.TxIn = append(tx.Tx.TxIn, &wire.TxIn{PreviousOutPoint: prevOp})
+
+	a := asset.Asset{
+		Version:   asset.V0,
+		Genesis:   *r.genesis,
+		Amount:    r.addr.Amount,
+		ScriptKey: outScriptKey,
+		PrevWitnesses: []asset.Witness{{
+			PrevID: &asset.PrevID{
+				OutPoint:  prevOp,
+				ID:        r.genesis.ID(),
+				ScriptKey: asset.ToSerialized(prevKey),
+			},
+		}},
+		GroupKey: groupKey,
+	}
+	ac, err := commitment.NewAssetCommitment(&a)
+	require.NoError(t, err)
+	undisclosedAC, err := commitment.NewAssetCommitment(
+		asset.RandAsset(t, asset.Normal),
+	)
+	require.NoError(t, err)
+	tc, err := commitment.NewTapCommitment(nil, ac, undisclosedAC)
+	require.NoError(t, err)
+
+	_, assetProof, err := tc.Proof(
+		a.TapCommitmentKey(), a.AssetCommitmentKey(),
+	)
+	require.NoError(t, err)
+	_, siblingHash, err := commitment.MaybeEncodeTapscriptPreimage(
+		r.addr.TapscriptSibling,
+	)
+	require.NoError(t, err)
+	root := tc.TapscriptRoot(siblingHash)
+	pkScript, err := txscript.PayToTaprootScript(
+		txscript.ComputeTaprootOutputKey(&r.addr.InternalKey, root[:]),
+	)
+	require.NoError(t, err)
+	tx.Tx.TxOut[outputIdx].PkScript = pkScript
+
+	p := proof.Proof{
+		PrevOut:     prevOp,
+		BlockHeader: block.Header,
+		BlockHeight: height,
+		AnchorTx:    *tx.Tx,
+		Asset:       a,
+		InclusionProof: proof.TaprootProof{
+			InternalKey: &r.addr.InternalKey,
+			OutputIndex: uint32(outputIdx),
+			CommitmentProof: &proof.CommitmentProof{
+				Proof: *assetProof,
+			},
+		},
+	}
+	f, err := proof.NewFile(proof.V0, prevProof, p)
+	require.NoError(t, err)
+	var buf bytes.Buffer
+	require.NoError(t, f.Encode(&buf))
+
+	op := wire.OutPoint{Hash: tx.Tx.TxHash(), Index: uint32(outputIdx)}
+	mockProof := &proof.AnnotatedProof{
+		Locator: proof.Locator{
+			AssetID:   fn.Ptr(r.genesis.ID()),
+			GroupKey:  r.addr.GroupKey,
+			ScriptKey: *outScriptKey.PubKey,
+			OutPoint:  &op,
+		},
+		Blob: buf.Bytes(),
+		AssetSnapshot: &proof.AssetSnapshot{
+			Asset:       &a,
+			OutPoint:    op,
+			AnchorTx:    tx.Tx,
+			OutputIndex: uint32(outputIdx),
+			InternalKey: &r.addr.InternalKey,
+			ScriptRoot:  tc,
+		},
+	}
+	err = r.h.courier.DeliverProof(
+		context.Background(), proof.Recipient{}, mockProof, nil,
+	)
+	require.NoError(t, err)
+
+	fragment := &proof.SendFragment{
+		Version:     proof.SendFragmentV1,
+		BlockHeader: block.Header,
+		BlockHeight: height,
+		OutPoint:    op,
+		Outputs: map[asset.ID]proof.SendOutput{
+			r.genesis.ID(): {
+				Amount:           r.addr.Amount,
+				DerivationMethod: derivationMethod,
+			},
+		},
+		TaprootAssetRoot: tc.TapscriptRoot(nil),
+	}
+
+	return fragment, mockProof
 }
 
 // TestBookAssetSyncer makes sure that addresses can be created for assets
@@ -1192,6 +1422,18 @@ func TestAddrMatchesAsset(t *testing.T) {
 		},
 		result: true,
 	}, {
+		name: "both group keys nil but id mismatch",
+		addr: &address.AddrWithKeyInfo{
+			Tap: mustMakeAddr(t, randGen1, nil, nil, blankKey),
+		},
+		a: &asset.Asset{
+			Genesis: randGen2,
+			ScriptKey: asset.ScriptKey{
+				PubKey: &btcec.PublicKey{},
+			},
+		},
+		result: false,
+	}, {
 		name: "no group key nil",
 		addr: &address.AddrWithKeyInfo{
 			Tap: mustMakeAddr(
@@ -1281,6 +1523,19 @@ func TestAddrMatchesAsset(t *testing.T) {
 			},
 		},
 		result: true,
+	}, {
+		name: "no script key",
+		addr: &address.AddrWithKeyInfo{
+			Tap: mustMakeAddr(
+				t, randGen1, &randGroup1.GroupPubKey,
+				randGroup1.Witness, *randKey2,
+			),
+		},
+		a: &asset.Asset{
+			Genesis:  randGen1,
+			GroupKey: randGroup1,
+		},
+		result: false,
 	}}
 
 	for _, tc := range testCases {
@@ -1497,4 +1752,494 @@ func TestV2FragmentHeightMismatch(t *testing.T) {
 
 	events := h.assertEventsPresent(1, address.StatusCompleted)
 	require.Equal(t, goodFragment.OutPoint, events[0].Outpoint)
+}
+
+// TestV2FragmentAssetMismatch tests that the custodian creates no event for a
+// send fragment with an output of an asset other than that of an address
+// without a group key, and keeps processing the messages after it.
+func TestV2FragmentAssetMismatch(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	r := newV2ReceiverWhere(h, func(addr *address.AddrWithKeyInfo) bool {
+		return addr.GroupKey == nil
+	})
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	otherGenesis := asset.RandGenesis(t, r.genesis.Type)
+	badFragment, _ := r.newTransferOf(100, &otherGenesis, r.addr.Amount)
+	r.sendFragment(badFragment)
+
+	goodFragment, _ := r.newTransfer(101)
+	r.sendFragment(goodFragment)
+
+	events := h.assertEventsPresent(1, address.StatusCompleted)
+	require.Equal(t, goodFragment.OutPoint, events[0].Outpoint)
+}
+
+// TestV2FragmentAmountMismatch tests that the custodian creates no event for a
+// send fragment whose output amounts don't add up to the address's amount,
+// and keeps processing the messages after it.
+func TestV2FragmentAmountMismatch(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	r := newV2ReceiverWhere(h, func(addr *address.AddrWithKeyInfo) bool {
+		return addr.Amount > 1
+	})
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	badFragment, _ := r.newTransferOf(100, r.genesis, r.addr.Amount-1)
+	r.sendFragment(badFragment)
+
+	goodFragment, _ := r.newTransfer(101)
+	r.sendFragment(goodFragment)
+
+	events := h.assertEventsPresent(1, address.StatusCompleted)
+	require.Equal(t, goodFragment.OutPoint, events[0].Outpoint)
+}
+
+// TestV2ProofAmountMismatch tests that the custodian publishes an error event
+// for, and doesn't complete, the event of a send fragment whose received asset
+// amount differs from the amount of the fragment's output.
+func TestV2ProofAmountMismatch(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	r := newV2ReceiverWhere(h, func(addr *address.AddrWithKeyInfo) bool {
+		return addr.Amount > 1
+	})
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	subscriber := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	err := h.c.RegisterSubscriber(subscriber, false, time.Time{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, h.c.RemoveSubscriber(subscriber))
+	})
+
+	fragment, _ := r.newTransferOf(100, r.genesis, r.addr.Amount-1)
+	output := fragment.Outputs[r.genesis.ID()]
+	output.Amount = r.addr.Amount
+	fragment.Outputs[r.genesis.ID()] = output
+	r.sendFragment(fragment)
+
+	require.Eventually(t, func() bool {
+		select {
+		case item := <-subscriber.NewItemCreated.ChanOut():
+			event, ok := item.(*tapcustody.AssetReceiveEvent)
+
+			return ok && event.Error != nil &&
+				event.OutPoint == fragment.OutPoint
+
+		default:
+			return false
+		}
+	}, eventTimeout, testPollInterval)
+
+	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
+}
+
+// TestV2UndisclosedAssetsViaUniverse tests that the custodian neither imports
+// nor completes a V2 receive whose anchor output commits to an undisclosed
+// asset when its proof reaches the local universe after the proof courier
+// path refused it.
+func TestV2UndisclosedAssetsViaUniverse(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	r := newV2Receiver(h)
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	subscriber := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	err := h.c.RegisterSubscriber(subscriber, false, time.Time{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, h.c.RemoveSubscriber(subscriber))
+	})
+
+	fragment, mockProof := r.newUndisclosedTransfer(100)
+	r.sendFragment(fragment)
+
+	require.Eventually(t, func() bool {
+		select {
+		case item := <-subscriber.NewItemCreated.ChanOut():
+			event, ok := item.(*tapcustody.AssetReceiveEvent)
+			if !ok || event.OutPoint != fragment.OutPoint {
+				return false
+			}
+
+			return errors.Is(
+				event.Error, tapcustody.ErrUndisclosedAssets,
+			)
+
+		default:
+			return false
+		}
+	}, eventTimeout, testPollInterval)
+
+	h.addProofFileToMultiverse(mockProof)
+
+	ctxb := context.Background()
+	require.Never(t, func() bool {
+		_, err := h.assetDB.FetchProof(ctxb, mockProof.Locator)
+		return err == nil
+	}, testTimeout, testPollInterval)
+
+	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
+}
+
+// TestV2UndisclosedAssetsViaStake tests that the custodian doesn't complete a
+// V2 receive whose anchor output commits to an undisclosed asset when its
+// proof is staked directly, as the RegisterTransfer and ImportProof RPCs do,
+// after the proof courier path refused it.
+func TestV2UndisclosedAssetsViaStake(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	r := newV2Receiver(h)
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	subscriber := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	err := h.c.RegisterSubscriber(subscriber, false, time.Time{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, h.c.RemoveSubscriber(subscriber))
+	})
+
+	fragment, mockProof := r.newUndisclosedTransfer(100)
+
+	type receiveEvent = tapcustody.AssetReceiveEvent
+	waitForUndisclosed := func() {
+		require.Eventually(t, func() bool {
+			select {
+			case item := <-subscriber.NewItemCreated.ChanOut():
+				event, ok := item.(*receiveEvent)
+				if !ok || event.OutPoint != fragment.OutPoint {
+					return false
+				}
+
+				return errors.Is(
+					event.Error,
+					tapcustody.ErrUndisclosedAssets,
+				)
+
+			default:
+				return false
+			}
+		}, eventTimeout, testPollInterval)
+	}
+
+	r.sendFragment(fragment)
+	waitForUndisclosed()
+
+	require.NoError(t, h.c.StakeReceive(context.Background(), mockProof))
+	waitForUndisclosed()
+
+	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
+}
+
+// TestV2ProofGroupMismatch tests that the custodian publishes an error event
+// for, and doesn't complete, the event of a send fragment for an address with
+// a group key that has an output for an asset without a group key, for either
+// order in which the proofs of the two outputs arrive.
+func TestV2ProofGroupMismatch(t *testing.T) {
+	t.Parallel()
+
+	for _, otherFirst := range []bool{false, true} {
+		name := fmt.Sprintf("other_proof_first=%v", otherFirst)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			testV2ProofGroupMismatch(t, otherFirst)
+		})
+	}
+}
+
+// testV2ProofGroupMismatch runs TestV2ProofGroupMismatch with the proofs of
+// the two outputs arriving in the given order. The test stakes the proofs, one
+// after the other, and the proof retrieval delay keeps the courier from being
+// queried. Between the two, a fragment whose output amounts don't add up to
+// the address's amount passes through the custodian's main loop, which the
+// error event for it shows to have finished handling the first proof.
+func testV2ProofGroupMismatch(t *testing.T, otherFirst bool) {
+	ctxb := context.Background()
+	h := newHarness(t, nil)
+	h.cfg.ProofRetrievalDelay = time.Hour
+	r := newV2ReceiverWhere(h, func(addr *address.AddrWithKeyInfo) bool {
+		return addr.GroupKey != nil && addr.Amount > 1
+	})
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	subscriber := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	err := h.c.RegisterSubscriber(subscriber, false, time.Time{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, h.c.RemoveSubscriber(subscriber))
+	})
+
+	type receiveEvent = tapcustody.AssetReceiveEvent
+	waitForEvent := func(match func(*receiveEvent) bool) {
+		require.Eventually(t, func() bool {
+			select {
+			case item := <-subscriber.NewItemCreated.ChanOut():
+				event, ok := item.(*receiveEvent)
+				return ok && match(event)
+
+			default:
+				return false
+			}
+		}, eventTimeout, testPollInterval)
+	}
+
+	fragment, groupProof := r.newTransferOf(
+		100, r.genesis, r.addr.Amount-1,
+	)
+
+	// The fragment gets a second output, for an asset without a group
+	// key, anchored in the same transaction output. The proof for it is
+	// built from a copy of the address without the group key.
+	groupFile, err := groupProof.Blob.AsFile()
+	require.NoError(t, err)
+	groupLastProof, err := groupFile.LastProof()
+	require.NoError(t, err)
+
+	otherGenesis := asset.RandGenesis(t, asset.Normal)
+	derivationMethod := asset.ScriptKeyDerivationUniquePedersen
+	otherScriptKey, err := asset.DeriveUniqueScriptKey(
+		r.addr.ScriptKey, otherGenesis.ID(), derivationMethod,
+	)
+	require.NoError(t, err)
+
+	ungroupedTap := *r.addr.Tap
+	ungroupedTap.GroupKey = nil
+	ungroupedAddr := *r.addr
+	ungroupedAddr.Tap = &ungroupedTap
+
+	otherProof := randProofWithScriptKey(
+		t, int(fragment.OutPoint.Index), &groupLastProof.AnchorTx,
+		&otherGenesis, &ungroupedAddr, otherScriptKey, 1, false,
+	)
+
+	fragment.Outputs[otherGenesis.ID()] = proof.SendOutput{
+		Amount:           1,
+		DerivationMethod: derivationMethod,
+	}
+	r.sendFragment(fragment)
+	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
+
+	firstProof, secondProof := groupProof, otherProof
+	if otherFirst {
+		firstProof, secondProof = otherProof, groupProof
+	}
+
+	require.NoError(t, h.c.StakeReceive(ctxb, firstProof))
+	waitForEvent(func(event *receiveEvent) bool {
+		return event.OutPoint == fragment.OutPoint &&
+			event.Status == address.StatusProofReceived
+	})
+
+	barrierFragment, _ := r.newTransferOf(101, r.genesis, 1)
+	r.sendFragment(barrierFragment)
+	waitForEvent(func(event *receiveEvent) bool {
+		return event.OutPoint == barrierFragment.OutPoint &&
+			event.Error != nil
+	})
+
+	require.NoError(t, h.c.StakeReceive(ctxb, secondProof))
+	waitForEvent(func(event *receiveEvent) bool {
+		return event.OutPoint == fragment.OutPoint &&
+			event.Error != nil
+	})
+
+	h.assertEventsPresent(1, address.StatusTransactionConfirmed)
+}
+
+// TestV2FragmentRootMismatch tests that the custodian creates neither an event
+// nor a managed UTXO for a send fragment whose Taproot Asset root doesn't
+// produce the script of its anchor output, and that a fragment for the same
+// output with the right root then completes the receive.
+func TestV2FragmentRootMismatch(t *testing.T) {
+	t.Parallel()
+
+	ctxb := context.Background()
+	h := newHarness(t, nil)
+	r := newV2Receiver(h)
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	subscriber := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	err := h.c.RegisterSubscriber(subscriber, false, time.Time{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, h.c.RemoveSubscriber(subscriber))
+	})
+
+	fragment, _ := r.newTransfer(100)
+	forged := *fragment
+	forged.TaprootAssetRoot = test.RandHash()
+	r.sendFragment(&forged)
+
+	require.Eventually(t, func() bool {
+		select {
+		case item := <-subscriber.NewItemCreated.ChanOut():
+			event, ok := item.(*tapcustody.AssetReceiveEvent)
+
+			return ok && event.Error != nil &&
+				event.OutPoint == fragment.OutPoint
+
+		default:
+			return false
+		}
+	}, eventTimeout, testPollInterval)
+
+	h.assertEventsPresent(0, address.StatusTransactionConfirmed)
+	_, err = h.assetDB.FetchManagedUTXO(ctxb, fragment.OutPoint)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	r.sendFragment(fragment)
+	h.assertEventsPresent(1, address.StatusCompleted)
+
+	utxo, err := h.assetDB.FetchManagedUTXO(ctxb, fragment.OutPoint)
+	require.NoError(t, err)
+	require.Equal(t, fragment.TaprootAssetRoot[:], utxo.TaprootAssetRoot)
+}
+
+// TestV2ForgedFragmentAmount tests that a forged send fragment that names
+// another amount for the output of a transfer to an address without an amount
+// neither changes the amount of the output nor keeps the receive from
+// completing, whether it arrives before or after the sender's fragment.
+func TestV2ForgedFragmentAmount(t *testing.T) {
+	t.Parallel()
+
+	for _, forgedFirst := range []bool{false, true} {
+		name := fmt.Sprintf("forged_first=%v", forgedFirst)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			testV2ForgedFragmentAmount(t, forgedFirst)
+		})
+	}
+}
+
+// testV2ForgedFragmentAmount runs TestV2ForgedFragmentAmount with the forged
+// fragment arriving in the given order. Both fragments are stored before the
+// custodian subscribes, so they arrive in a single batch, in the order they
+// were stored.
+func testV2ForgedFragmentAmount(t *testing.T, forgedFirst bool) {
+	h := newHarness(t, nil)
+	r := newZeroAmountV2Receiver(h)
+
+	const amount = 100
+	fragment, _ := r.newTransferOf(100, r.genesis, amount)
+	output := fragment.Outputs[r.genesis.ID()]
+
+	forged := *fragment
+	forged.Outputs = map[asset.ID]proof.SendOutput{
+		r.genesis.ID(): {
+			Amount:           amount - 1,
+			DerivationMethod: output.DerivationMethod,
+		},
+	}
+
+	if forgedFirst {
+		r.storeFragment(&forged)
+		r.storeFragment(fragment)
+	} else {
+		r.storeFragment(fragment)
+		r.storeFragment(&forged)
+	}
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	events := h.assertEventsPresent(1, address.StatusCompleted)
+	require.Len(t, events[0].Outputs, 1)
+	require.EqualValues(
+		t, amount, events[0].Outputs[r.genesis.ID()].Amount,
+	)
+}
+
+// TestV2ForgedFragmentExtraOutput tests that a forged send fragment that
+// arrives first and names, besides the output of a transfer to a group
+// address, an output for an asset the transfer doesn't hold, doesn't keep the
+// receive from completing with the transfer's output alone.
+func TestV2ForgedFragmentExtraOutput(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, nil)
+	r := newV2ReceiverWhere(h, func(addr *address.AddrWithKeyInfo) bool {
+		return addr.GroupKey != nil && addr.Amount > 1
+	})
+
+	fragment, _ := r.newTransfer(100)
+	output := fragment.Outputs[r.genesis.ID()]
+
+	// The forged fragment splits the address's amount between the asset
+	// of the transfer and another one.
+	forged := *fragment
+	forged.Outputs = map[asset.ID]proof.SendOutput{
+		r.genesis.ID(): {
+			Amount:           output.Amount - 1,
+			DerivationMethod: output.DerivationMethod,
+		},
+		asset.RandID(t): {
+			Amount:           1,
+			DerivationMethod: output.DerivationMethod,
+		},
+	}
+
+	// Both fragments are stored before the custodian subscribes, so they
+	// arrive in a single batch, in the order they were stored.
+	r.storeFragment(&forged)
+	r.storeFragment(fragment)
+
+	require.NoError(t, h.c.Start())
+	t.Cleanup(func() {
+		require.NoError(t, h.c.Stop())
+	})
+	h.assertStartup()
+
+	events := h.assertEventsPresent(1, address.StatusCompleted)
+	require.Len(t, events[0].Outputs, 1)
+	require.Equal(
+		t, output.Amount, events[0].Outputs[r.genesis.ID()].Amount,
+	)
 }

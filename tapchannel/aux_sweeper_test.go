@@ -861,10 +861,65 @@ func TestReanchorDirectSweeps(t *testing.T) {
 	require.ErrorContains(t, err, "internal key not populated")
 }
 
+// secondLevelChanType is the channel type of an asset channel, and
+// secondLevelCsvDelay the CSV delay of the second level HTLC outputs of its
+// local commitment.
+const (
+	secondLevelChanType = channeldb.SingleFunderTweaklessBit |
+		channeldb.AnchorOutputsBit | channeldb.ZeroHtlcTxFeeBit |
+		channeldb.SimpleTaprootFeatureBit | channeldb.TapscriptRootBit
+
+	secondLevelCsvDelay = 144
+)
+
+// secondLevelAnchor returns the allocation of the second level output of the
+// asset HTLC with the given index on the commitment with the given key ring,
+// along with the tapscript sibling its anchor output carries.
+func secondLevelAnchor(t *testing.T, keyRing lnwallet.CommitmentKeyRing,
+	htlcIdx uint64) (*tapsend.Allocation, *commitment.TapscriptPreimage) {
+
+	t.Helper()
+
+	allocs, err := createSecondLevelHtlcAllocations(
+		secondLevelChanType, true, nil, 50_000, secondLevelCsvDelay,
+		keyRing, fn.Some[uint32](3), fn.Some[uint32](500), htlcIdx,
+	)
+	require.NoError(t, err)
+	require.Len(t, allocs, 1)
+
+	nodes, err := asset.TapTreeNodesFromLeaves(allocs[0].NonAssetLeaves)
+	require.NoError(t, err)
+	sibling, err := commitment.NewPreimageFromTapscriptTreeNodes(*nodes)
+	require.NoError(t, err)
+
+	return allocs[0], sibling
+}
+
+// btcOnlySecondLevelTx returns the second level success transaction lnd
+// creates for a BTC-only HTLC on the commitment with the given key ring. As
+// such an HTLC has no aux leaves, its output is a plain one.
+func btcOnlySecondLevelTx(t *testing.T,
+	keyRing lnwallet.CommitmentKeyRing) *wire.MsgTx {
+
+	t.Helper()
+
+	successTx, err := lnwallet.CreateHtlcSuccessTx(
+		secondLevelChanType, true, test.RandOp(t), 20_000,
+		secondLevelCsvDelay, 0, keyRing.RevocationKey,
+		keyRing.ToLocalKey, lfn.None[txscript.TapLeaf](),
+		htlcSigHashDefault,
+	)
+	require.NoError(t, err)
+
+	return successTx
+}
+
 // TestSweepExclusionProofGen asserts that exclusion proofs are derived from
 // the outputs of the actual sweep transaction: a BIP-86 proof for the change
-// output wherever (and only if) it exists, nothing for non-P2TR outputs, and
-// an error for foreign P2TR outputs that can't be proven.
+// output wherever (and only if) it exists, a tapscript proof for each plain
+// second level output that shares the script tree of an asset output, nothing
+// for non-P2TR outputs, and an error for foreign P2TR outputs that can't be
+// proven.
 func TestSweepExclusionProofGen(t *testing.T) {
 	t.Parallel()
 
@@ -888,6 +943,31 @@ func TestSweepExclusionProofGen(t *testing.T) {
 		[]byte{0x00, 0x14}, bytes.Repeat([]byte{0x01}, 20)...,
 	)
 
+	// The second level output of an asset HTLC carries the internal key
+	// and tapscript sibling that the plain second level output of a
+	// BTC-only HTLC on the same commitment commits to alone.
+	keyRing := lnwallet.CommitmentKeyRing{
+		RevocationKey: test.RandPubKey(t),
+		ToLocalKey:    test.RandPubKey(t),
+	}
+	alloc, sibling := secondLevelAnchor(t, keyRing, 7)
+	secondLevelPkts := []*tappsbt.VPacket{{
+		Outputs: []*tappsbt.VOutput{{
+			AnchorOutputInternalKey:      alloc.InternalKey,
+			AnchorOutputTapscriptSibling: sibling,
+		}},
+	}}
+	plainScript := btcOnlySecondLevelTx(t, keyRing).TxOut[0].PkScript
+
+	// The plain second level output of another commitment doesn't share
+	// the script tree.
+	otherKeyRing := lnwallet.CommitmentKeyRing{
+		RevocationKey: test.RandPubKey(t),
+		ToLocalKey:    keyRing.ToLocalKey,
+	}
+	otherTx := btcOnlySecondLevelTx(t, otherKeyRing)
+	otherPlainScript := otherTx.TxOut[0].PkScript
+
 	testCases := []struct {
 		name string
 
@@ -897,10 +977,13 @@ func TestSweepExclusionProofGen(t *testing.T) {
 		// asset commitment.
 		anchorOutputs map[uint32]bool
 
+		// vPkts are the packets anchored in the sweep transaction.
+		vPkts []*tappsbt.VPacket
+
 		changeAddr lnwallet.AddrWithKey
 
 		// expectedProofs is the set of output indexes we expect a
-		// BIP-86 exclusion proof for.
+		// tapscript exclusion proof for.
 		expectedProofs []uint32
 
 		expectedErr string
@@ -943,6 +1026,29 @@ func TestSweepExclusionProofGen(t *testing.T) {
 		anchorOutputs: map[uint32]bool{0: true},
 		changeAddr:    noKeyChangeAddr,
 		expectedErr:   "change internal key not populated",
+	}, {
+		name: "plain second level outputs proven",
+		outputs: [][]byte{
+			plainScript, assetScript, plainScript, changeScript,
+		},
+		anchorOutputs:  map[uint32]bool{1: true},
+		vPkts:          secondLevelPkts,
+		changeAddr:     changeAddr,
+		expectedProofs: []uint32{0, 2, 3},
+	}, {
+		name:          "plain output of other commitment rejected",
+		outputs:       [][]byte{otherPlainScript, assetScript},
+		anchorOutputs: map[uint32]bool{1: true},
+		vPkts:         secondLevelPkts,
+		changeAddr:    changeAddr,
+		expectedErr:   "unknown P2TR output 0",
+	}, {
+		name:          "foreign P2TR output rejected with packets",
+		outputs:       [][]byte{assetScript, foreignScript},
+		anchorOutputs: map[uint32]bool{0: true},
+		vPkts:         secondLevelPkts,
+		changeAddr:    changeAddr,
+		expectedErr:   "unknown P2TR output 1",
 	}}
 
 	for _, testCase := range testCases {
@@ -956,7 +1062,7 @@ func TestSweepExclusionProofGen(t *testing.T) {
 			}
 
 			gen := sweepExclusionProofGen(
-				sweepTx, testCase.changeAddr,
+				sweepTx, testCase.changeAddr, testCase.vPkts,
 			)
 
 			target := &proof.BaseProofParams{}
@@ -978,13 +1084,40 @@ func TestSweepExclusionProofGen(t *testing.T) {
 				proofIndexes = append(
 					proofIndexes, eProof.OutputIndex,
 				)
+				require.NotNil(t, eProof.TapscriptProof)
 
+				outIdx := eProof.OutputIndex
+				pkScript := sweepTx.TxOut[outIdx].PkScript
+				if bytes.Equal(pkScript, changeScript) {
+					require.Equal(
+						t, changeKeyDesc.PubKey,
+						eProof.InternalKey,
+					)
+					require.True(
+						t, eProof.TapscriptProof.Bip86,
+					)
+
+					continue
+				}
+
+				// A plain second level output is proven by
+				// the sibling leaf it shares with the asset
+				// output.
 				require.Equal(
-					t, changeKeyDesc.PubKey,
+					t, alloc.InternalKey,
 					eProof.InternalKey,
 				)
-				require.NotNil(t, eProof.TapscriptProof)
-				require.True(t, eProof.TapscriptProof.Bip86)
+				require.Equal(
+					t, sibling,
+					eProof.TapscriptProof.TapPreimage1,
+				)
+				tapKey, err := eProof.DeriveByTapscriptProof()
+				require.NoError(t, err)
+				derived, err := txscript.PayToTaprootScript(
+					tapKey,
+				)
+				require.NoError(t, err)
+				require.Equal(t, pkScript, derived)
 			}
 
 			require.Equal(
@@ -1157,6 +1290,177 @@ func TestRegisterAndBroadcastSweepLayout(t *testing.T) {
 	require.EqualValues(t, 2, suffix.ExclusionProofs[0].OutputIndex)
 
 	_, err = suffix.VerifyProofs()
+	require.NoError(t, err)
+}
+
+// TestRegisterAndBroadcastSweepPlainSecondLevel asserts that when lnd batches
+// the plain second level output of a BTC-only HTLC ahead of the second level
+// output of an asset HTLC of the same commitment, the plain output is proven
+// by the script tree it shares with the asset output, and the proof of the
+// asset output verifies against the final sweep transaction.
+func TestRegisterAndBroadcastSweepPlainSecondLevel(t *testing.T) {
+	t.Parallel()
+
+	params := &address.RegressionNetTap
+
+	keyRing := lnwallet.CommitmentKeyRing{
+		RevocationKey: test.RandPubKey(t),
+		ToLocalKey:    test.RandPubKey(t),
+	}
+
+	// The BTC-only HTLC is swept by lnd's pre-signed second level success
+	// transaction, which commits to its plain output as a required one.
+	btcOnlyTx := btcOnlySecondLevelTx(t, keyRing)
+	btcOnlyInput := input.MakeHtlcSecondLevelSuccessTaprootInput(
+		btcOnlyTx, &input.SignDetails{}, lntypes.Preimage{}, 0,
+	)
+
+	// The second level packet of the asset HTLC is anchored, at the index
+	// of the HTLC output on the commitment, under the internal key and
+	// tapscript sibling of its allocation.
+	alloc, sibling := secondLevelAnchor(t, keyRing, 7)
+	htlcAsset := asset.RandAsset(t, asset.Normal)
+	prevID := asset.PrevID{
+		OutPoint:  test.RandOp(t),
+		ID:        htlcAsset.ID(),
+		ScriptKey: asset.ToSerialized(htlcAsset.ScriptKey.PubKey),
+	}
+	htlcAsset.PrevWitnesses = []asset.Witness{{PrevID: &prevID}}
+
+	vPkt := &tappsbt.VPacket{
+		Inputs: []*tappsbt.VInput{{
+			PrevID: prevID,
+			Anchor: tappsbt.Anchor{
+				InternalKey: test.RandPubKey(t),
+			},
+		}},
+		Outputs: []*tappsbt.VOutput{{
+			Amount:                       htlcAsset.Amount,
+			AssetVersion:                 htlcAsset.Version,
+			Type:                         tappsbt.TypeSimple,
+			Interactive:                  true,
+			AnchorOutputIndex:            alloc.OutputIndex,
+			AnchorOutputInternalKey:      alloc.InternalKey,
+			AnchorOutputTapscriptSibling: sibling,
+			Asset:                        htlcAsset,
+			ScriptKey:                    htlcAsset.ScriptKey,
+		}},
+		ChainParams: params,
+		Version:     tappsbt.V1,
+	}
+	vPkt.SetInputAsset(0, htlcAsset.Copy())
+
+	var blob bytes.Buffer
+	res := cmsg.NewContractResolution(
+		[]*tappsbt.VPacket{vPkt}, nil,
+		lfn.None[cmsg.TapscriptSigDesc](), true, true,
+	)
+	require.NoError(t, res.Encode(&blob))
+
+	// The asset second level output commits to the packet, with the alt
+	// leaves of the commitment it belongs to, next to the sibling leaf.
+	commitSet := vPktsWithInput{
+		vPkts:        []*tappsbt.VPacket{vPkt.Copy()},
+		stxoFeatures: STXOFeatures{STXO: true, Spender: true},
+	}
+	require.NoError(t, addAltLeaves([]vPktsWithInput{commitSet}))
+	commitments, err := tapsend.CreateOutputCommitments(
+		commitSet.vPkts, tapsend.WithNoSTXOProofs(),
+	)
+	require.NoError(t, err)
+	assetScript, _, _, err := tapsend.AnchorOutputScript(
+		alloc.InternalKey, sibling, commitments[alloc.OutputIndex],
+	)
+	require.NoError(t, err)
+
+	assetTx := wire.NewMsgTx(2)
+	assetTx.AddTxIn(&wire.TxIn{PreviousOutPoint: prevID.OutPoint})
+	assetTx.AddTxOut(&wire.TxOut{PkScript: assetScript, Value: 1_000})
+	assetInput := input.MakeHtlcSecondLevelTimeoutTaprootInput(
+		assetTx, &input.SignDetails{}, 0,
+		input.WithResolutionBlob(lfn.Some(blob.Bytes())),
+	)
+
+	changeKeyDesc, _ := test.RandKeyDesc(t)
+	changeScript, err := txscript.PayToTaprootScript(
+		txscript.ComputeTaprootKeyNoScript(changeKeyDesc.PubKey),
+	)
+	require.NoError(t, err)
+
+	// lnd places the required outputs first, in input order, then the
+	// change output.
+	sweepTx := wire.NewMsgTx(2)
+	sweepTx.AddTxIn(&wire.TxIn{
+		PreviousOutPoint: btcOnlyInput.OutPoint(),
+	})
+	sweepTx.AddTxIn(&wire.TxIn{PreviousOutPoint: assetInput.OutPoint()})
+	sweepTx.AddTxOut(btcOnlyTx.TxOut[0])
+	sweepTx.AddTxOut(assetTx.TxOut[0])
+	sweepTx.AddTxOut(&wire.TxOut{PkScript: changeScript, Value: 10_000})
+
+	req := &sweep.BumpRequest{
+		Inputs: []input.Input{&btcOnlyInput, &assetInput},
+		DeliveryAddress: lnwallet.AddrWithKey{
+			DeliveryAddress: changeScript,
+			InternalKey:     lfn.Some(changeKeyDesc),
+		},
+	}
+	outpointToTxIndex := map[wire.OutPoint]int{
+		btcOnlyInput.OutPoint(): 0,
+		assetInput.OutPoint():   1,
+	}
+
+	porter := &recordingPorter{}
+	sweeper := NewAuxSweeper(&AuxSweeperCfg{
+		ChainParams: *params,
+		TxSender:    porter,
+		ChainBridge: heightChainBridge{},
+	})
+
+	err = sweeper.registerAndBroadcastSweep(
+		req, sweepTx, 1_000, outpointToTxIndex,
+	)
+	require.NoError(t, err)
+
+	require.Len(t, porter.shipped, 1)
+	parcel, ok := porter.shipped[0].(*tapfreighter.PreAnchoredParcel)
+	require.True(t, ok)
+
+	vPkts := parcel.VirtualPackets()
+	require.Len(t, vPkts, 1)
+	require.Len(t, vPkts[0].Outputs, 1)
+	vOut := vPkts[0].Outputs[0]
+	require.EqualValues(t, 1, vOut.AnchorOutputIndex)
+
+	// The proof includes the asset in its second level output, proves
+	// exclusion for the plain second level output by the sibling leaf
+	// alone, and for the change output as a BIP-86 one.
+	suffix := vOut.ProofSuffix
+	require.NotNil(t, suffix)
+	require.EqualValues(t, 1, suffix.InclusionProof.OutputIndex)
+	require.Len(t, suffix.ExclusionProofs, 2)
+
+	plainProof := suffix.ExclusionProofs[0]
+	require.EqualValues(t, 0, plainProof.OutputIndex)
+	require.Equal(t, keyRing.RevocationKey, plainProof.InternalKey)
+	require.NotNil(t, plainProof.TapscriptProof)
+	require.Equal(t, sibling, plainProof.TapscriptProof.TapPreimage1)
+	require.Nil(t, plainProof.TapscriptProof.TapPreimage2)
+
+	changeProof := suffix.ExclusionProofs[1]
+	require.EqualValues(t, 2, changeProof.OutputIndex)
+	require.True(t, changeProof.TapscriptProof.Bip86)
+
+	_, err = suffix.VerifyProofs()
+	require.NoError(t, err)
+
+	// The proof verifies the same way once encoded, as it is stored and
+	// delivered.
+	var suffixBuf bytes.Buffer
+	require.NoError(t, suffix.Encode(&suffixBuf))
+	var decoded proof.Proof
+	require.NoError(t, decoded.Decode(&suffixBuf))
+	_, err = decoded.VerifyProofs()
 	require.NoError(t, err)
 }
 
@@ -1349,7 +1653,8 @@ func TestImportCommitTxBtcOnlyHtlc(t *testing.T) {
 	t.Run("stashed htlc data verifies", func(t *testing.T) {
 		stash := NewCommitHtlcStash(10)
 		StashCommitHtlcs(stash, channeldb.ChannelCommitment{
-			CommitTx: commitTx,
+			CommitTx:   commitTx,
+			CustomBlob: lfn.Some([]byte{1}),
 			Htlcs: []channeldb.HTLC{{
 				RHash:         rHash,
 				RefundTimeout: htlcTimeout,
@@ -1417,14 +1722,15 @@ func TestCommitHtlcStash(t *testing.T) {
 		Incoming:      true,
 		HtlcIndex:     3,
 	}}
+	blob := lfn.Some([]byte{1})
 
 	// A nil stash is a no-op and safe to use.
 	StashCommitHtlcs(nil, channeldb.ChannelCommitment{
-		CommitTx: tx1, Htlcs: htlcs,
+		CommitTx: tx1, CustomBlob: blob, Htlcs: htlcs,
 	}, lntypes.Remote)
 
 	StashCommitHtlcs(stash, channeldb.ChannelCommitment{
-		CommitTx: tx1, Htlcs: htlcs,
+		CommitTx: tx1, CustomBlob: blob, Htlcs: htlcs,
 	}, lntypes.Remote)
 
 	whoseCommit, fetched, ok := stash.Fetch(tx1.TxHash())
@@ -1442,10 +1748,10 @@ func TestCommitHtlcStash(t *testing.T) {
 
 	// The oldest entry is evicted once the stash exceeds its capacity.
 	StashCommitHtlcs(stash, channeldb.ChannelCommitment{
-		CommitTx: tx2,
+		CommitTx: tx2, CustomBlob: blob,
 	}, lntypes.Local)
 	StashCommitHtlcs(stash, channeldb.ChannelCommitment{
-		CommitTx: tx3,
+		CommitTx: tx3, CustomBlob: blob,
 	}, lntypes.Local)
 
 	_, _, ok = stash.Fetch(tx1.TxHash())
@@ -1459,6 +1765,99 @@ func TestCommitHtlcStash(t *testing.T) {
 	StashCommitHtlcs(stash, channeldb.ChannelCommitment{}, lntypes.Local)
 	_, _, ok = stash.Fetch(tx2.TxHash())
 	require.True(t, ok)
+}
+
+// TestCommitHtlcStashEviction tests that the commitment HTLC stash only
+// records commitments that carry assets, evicts the least recently stashed
+// entry first, and keeps pinned entries until they're released.
+func TestCommitHtlcStashEviction(t *testing.T) {
+	t.Parallel()
+
+	txs := make([]*wire.MsgTx, 5)
+	for i := range txs {
+		txs[i] = wire.NewMsgTx(2)
+		txs[i].AddTxIn(&wire.TxIn{
+			PreviousOutPoint: wire.OutPoint{Index: uint32(i)},
+		})
+	}
+
+	stashTx := func(stash *CommitHtlcStash, tx *wire.MsgTx) {
+		StashCommitHtlcs(stash, channeldb.ChannelCommitment{
+			CommitTx: tx, CustomBlob: lfn.Some([]byte{1}),
+		}, lntypes.Local)
+	}
+	stashed := func(stash *CommitHtlcStash, tx *wire.MsgTx) bool {
+		_, _, ok := stash.Fetch(tx.TxHash())
+		return ok
+	}
+
+	t.Run("commitments without assets", func(t *testing.T) {
+		stash := NewCommitHtlcStash(2)
+
+		StashCommitHtlcs(stash, channeldb.ChannelCommitment{
+			CommitTx: txs[0],
+		}, lntypes.Local)
+		require.False(t, stashed(stash, txs[0]))
+
+		revocation := channeldb.NewRevocationLog(
+			0, 1, txs[1].TxHash(), lfn.None[lnwire.MilliSatoshi](),
+			lfn.None[lnwire.MilliSatoshi](), nil,
+			lfn.None[[]byte](),
+		)
+		StashRevokedHtlcs(stash, &revocation)
+		require.False(t, stashed(stash, txs[1]))
+
+		revocation = channeldb.NewRevocationLog(
+			0, 1, txs[1].TxHash(), lfn.None[lnwire.MilliSatoshi](),
+			lfn.None[lnwire.MilliSatoshi](), nil,
+			lfn.Some([]byte{1}),
+		)
+		StashRevokedHtlcs(stash, &revocation)
+		require.True(t, stashed(stash, txs[1]))
+	})
+
+	t.Run("stashing again refreshes an entry", func(t *testing.T) {
+		stash := NewCommitHtlcStash(2)
+
+		stashTx(stash, txs[0])
+		stashTx(stash, txs[1])
+		stashTx(stash, txs[0])
+		stashTx(stash, txs[2])
+
+		require.True(t, stashed(stash, txs[0]))
+		require.False(t, stashed(stash, txs[1]))
+		require.True(t, stashed(stash, txs[2]))
+	})
+
+	t.Run("pinned entries are kept until released", func(t *testing.T) {
+		stash := NewCommitHtlcStash(2)
+
+		// An entry pinned before it is stashed is kept as well.
+		stash.Pin(txs[0].TxHash())
+		stashTx(stash, txs[0])
+		stashTx(stash, txs[1])
+		stash.Pin(txs[1].TxHash())
+
+		// With both entries pinned, the stash holds them and the most
+		// recent other entry.
+		stashTx(stash, txs[2])
+		stashTx(stash, txs[3])
+		require.True(t, stashed(stash, txs[0]))
+		require.True(t, stashed(stash, txs[1]))
+		require.False(t, stashed(stash, txs[2]))
+		require.True(t, stashed(stash, txs[3]))
+
+		// Once released, an entry is evicted as usual.
+		stash.Release(txs[0].TxHash())
+		require.False(t, stashed(stash, txs[0]))
+		require.True(t, stashed(stash, txs[1]))
+		require.True(t, stashed(stash, txs[3]))
+
+		stashTx(stash, txs[4])
+		require.True(t, stashed(stash, txs[1]))
+		require.False(t, stashed(stash, txs[3]))
+		require.True(t, stashed(stash, txs[4]))
+	})
 }
 
 // TestImportCommitTxHtlcVariants tests that plain HTLC outputs get proper
@@ -1580,8 +1979,9 @@ func TestImportCommitTxHtlcVariants(t *testing.T) {
 
 		stash := NewCommitHtlcStash(10)
 		StashCommitHtlcs(stash, channeldb.ChannelCommitment{
-			CommitTx: commitTx,
-			Htlcs:    dbHtlcs,
+			CommitTx:   commitTx,
+			CustomBlob: lfn.Some([]byte{1}),
+			Htlcs:      dbHtlcs,
 		}, whoseCommit)
 
 		req := lnwallet.ResolutionReq{

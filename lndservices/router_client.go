@@ -53,6 +53,39 @@ func (l *LndRouterClient) FetchBaseAlias(ctx context.Context,
 	return l.lnd.Router.XFindBaseLocalChanAlias(ctx, alias)
 }
 
+// LocalAliases returns every SCID in lnd's alias store: the aliases of all
+// channels and the base SCIDs they map to.
+func (l *LndRouterClient) LocalAliases(
+	ctx context.Context) ([]lnwire.ShortChannelID, error) {
+
+	// lndclient's ListAliases doesn't attach a macaroon to the request,
+	// so we use the raw client with macaroon authentication instead.
+	rpcCtx, timeout, rawClient := l.lnd.Client.RawClientWithMacAuth(ctx)
+	rpcCtx, cancel := context.WithTimeout(rpcCtx, timeout)
+	defer cancel()
+
+	resp, err := rawClient.ListAliases(
+		rpcCtx, &lnrpc.ListAliasesRequest{},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var scids []lnwire.ShortChannelID
+	for _, aliasMap := range resp.AliasMaps {
+		scids = append(
+			scids, lnwire.NewShortChanIDFromInt(aliasMap.BaseScid),
+		)
+		for _, alias := range aliasMap.Aliases {
+			scids = append(
+				scids, lnwire.NewShortChanIDFromInt(alias),
+			)
+		}
+	}
+
+	return scids, nil
+}
+
 // SubscribeHtlcEvents subscribes to a stream of events related to
 // HTLC updates.
 func (l *LndRouterClient) SubscribeHtlcEvents(

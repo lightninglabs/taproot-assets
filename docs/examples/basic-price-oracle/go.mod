@@ -1,6 +1,6 @@
 module basic-price-oracle
 
-go 1.27.3
+go 1.27.5
 
 // We want to format raw bytes as hex instead of base64. The forked version
 // allows us to specify that as an option.

@@ -628,6 +628,51 @@ func TestBroadcastLoopBackoffAndRecovery(t *testing.T) {
 	require.Empty(t, backoffs)
 }
 
+// failingMarkExportLog is a memExportLog that cannot record a broadcast.
+type failingMarkExportLog struct {
+	*memExportLog
+}
+
+func (f *failingMarkExportLog) MarkTransferBroadcast(context.Context,
+	chainhash.Hash, time.Time) error {
+
+	return errors.New("unable to record broadcast")
+}
+
+// TestBroadcastLoopBacksOffUnrecordedBroadcast verifies that a transfer whose
+// anchor publishes, but whose broadcast cannot be recorded, is backed off by
+// the periodic retry loop rather than republished on every pass.
+func TestBroadcastLoopBacksOffUnrecordedBroadcast(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	log := &failingMarkExportLog{memExportLog: newMemExportLog()}
+	bridge := &stubPublishBridge{}
+	parcel, _, _ := newBroadcastTestParcel(t, false)
+	txHash := parcel.AnchorTx.TxHash()
+	log.add(parcel)
+
+	porter := NewChainPorter(&ChainPorterConfig{
+		ExportLog:   log,
+		ChainBridge: bridge,
+	})
+	// Mark the txid active so ensureParcelDriver does not launch a
+	// confirmation driver in this unit test focused on backoff state.
+	require.True(t, porter.trackActiveParcel(txHash))
+
+	backoffs := make(map[chainhash.Hash]broadcastBackoff)
+
+	// The first pass publishes the anchor but cannot record it, so the
+	// transfer stays unbroadcast and is backed off.
+	porter.retryUnbroadcastParcels(ctx, backoffs, time.Hour, 2*time.Hour)
+	require.Equal(t, int32(1), bridge.calls.Load())
+	require.Equal(t, uint32(1), backoffs[txHash].attempts)
+
+	// An immediate second pass must not republish it.
+	porter.retryUnbroadcastParcels(ctx, backoffs, time.Hour, 2*time.Hour)
+	require.Equal(t, int32(1), bridge.calls.Load())
+}
+
 // TestBroadcastLoopRecoversFailedBroadcast verifies that a pending transfer
 // whose initial broadcast fails is retried by the periodic broadcast loop
 // without requiring a restart, records broadcast_at upon recovery, and drives

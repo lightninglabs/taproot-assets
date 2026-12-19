@@ -106,11 +106,20 @@ func (m *MultiSubscription) Subscribe(ctx context.Context, serverURL url.URL,
 	client, ok := m.clients[serverURL]
 
 	// If this is the first time we're seeing a server URL, we first create
-	// a network connection to the mailbox server.
+	// a network connection to the mailbox server. The client is only kept
+	// once it has started, as a client that failed to start has no
+	// connection to use.
 	if !ok {
 		cfgCopy.ServerAddress = serverURL.Host
 
 		mboxClient := NewClient(&cfgCopy)
+		err := mboxClient.Start()
+		if err != nil {
+			m.Unlock()
+			return fmt.Errorf("unable to create mailbox client: %w",
+				err)
+		}
+
 		client = &clientSubscriptions{
 			client: mboxClient,
 			subscriptions: make(
@@ -121,13 +130,6 @@ func (m *MultiSubscription) Subscribe(ctx context.Context, serverURL url.URL,
 			),
 		}
 		m.clients[serverURL] = client
-
-		err := mboxClient.Start()
-		if err != nil {
-			m.Unlock()
-			return fmt.Errorf("unable to create mailbox client: %w",
-				err)
-		}
 	}
 
 	// We release the lock here again, because StartAccountSubscription

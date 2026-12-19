@@ -2111,7 +2111,12 @@ func (h *OrderHandler) RegisterAssetSalePolicy(ctx context.Context,
 		buyAccept, h.cfg.NoOpHTLCs, h.cfg.AuxChanNegotiator,
 	)
 
-	err := h.policyStore.StoreSalePolicy(ctx, buyAccept)
+	err := h.checkScidUnused(ctx, policy.AcceptedQuoteId.Scid())
+	if err != nil {
+		return err
+	}
+
+	err = h.policyStore.StoreSalePolicy(ctx, buyAccept)
 	if err != nil {
 		return fmt.Errorf("unable to persist asset sale policy "+
 			"(id=%x): %w",
@@ -2138,7 +2143,12 @@ func (h *OrderHandler) RegisterAssetPurchasePolicy(ctx context.Context,
 
 	policy := NewAssetPurchasePolicy(sellAccept)
 
-	err := h.policyStore.StorePurchasePolicy(ctx, sellAccept)
+	err := h.checkScidUnused(ctx, policy.scid)
+	if err != nil {
+		return err
+	}
+
+	err = h.policyStore.StorePurchasePolicy(ctx, sellAccept)
 	if err != nil {
 		return fmt.Errorf("unable to persist asset purchase policy "+
 			"(id=%x): %w", sellAccept.ID[:], err)
@@ -2149,6 +2159,34 @@ func (h *OrderHandler) RegisterAssetPurchasePolicy(ctx context.Context,
 	// We want to store that we accepted the sell quote, in case we
 	// need to look it up for a direct peer payment.
 	h.localSellQuotes.Store(sellAccept.ShortChannelId(), sellAccept)
+
+	return nil
+}
+
+// checkScidUnused returns an error if a policy is already registered for the
+// given SCID, or if it is in lnd's alias store. The requester of a quote picks
+// the SCID, and a policy registered for an SCID that is in use would replace
+// the policy that HTLCs sent to it are expected to meet, or apply to the
+// forwards of the channel with that alias.
+func (h *OrderHandler) checkScidUnused(ctx context.Context,
+	scid SerialisedScid) error {
+
+	if _, ok := h.policies.Load(scid); ok {
+		return fmt.Errorf("a policy is already registered for SCID "+
+			"%d", scid)
+	}
+
+	aliases, err := h.cfg.AliasManager.LocalAliases(ctx)
+	if err != nil {
+		return fmt.Errorf("unable to list local SCID aliases: %w", err)
+	}
+
+	for _, alias := range aliases {
+		if alias.ToUint64() == uint64(scid) {
+			return fmt.Errorf("SCID %d is already a local alias",
+				scid)
+		}
+	}
 
 	return nil
 }

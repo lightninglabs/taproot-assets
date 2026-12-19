@@ -2,6 +2,7 @@ package tapsend
 
 import (
 	"fmt"
+	"math/bits"
 
 	"github.com/btcsuite/btcd/psbt/v2"
 	"github.com/btcsuite/btcd/wire/v2"
@@ -51,22 +52,51 @@ func ValidateAnchoredPackets(anchorPkt *psbt.Packet,
 	// that was committed to in the input anchor is accounted for with the
 	// active, passive and pruned assets. Now we just need to make sure the
 	// active and passive transfers don't create or destroy assets.
+	addAmount := func(balances map[asset.ID]uint64,
+		a *asset.Asset) error {
+
+		assetID := a.ID()
+		sum, carry := bits.Add64(balances[assetID], a.Amount, 0)
+		if carry != 0 {
+			return fmt.Errorf("balance of asset %x overflows",
+				assetID[:])
+		}
+		balances[assetID] = sum
+
+		return nil
+	}
+
 	inputBalances := make(map[asset.ID]uint64)
 	outputBalances := make(map[asset.ID]uint64)
 	for _, vPkt := range vPackets {
 		for _, vIn := range vPkt.Inputs {
-			inputBalances[vIn.Asset().ID()] += vIn.Asset().Amount
+			err := addAmount(inputBalances, vIn.Asset())
+			if err != nil {
+				return err
+			}
 		}
 		for _, vOut := range vPkt.Outputs {
-			outputBalances[vOut.Asset.ID()] += vOut.Asset.Amount
+			err := addAmount(outputBalances, vOut.Asset)
+			if err != nil {
+				return err
+			}
 		}
 	}
-	for assetID, inputBalance := range inputBalances {
-		outputBalance := outputBalances[assetID]
-		if inputBalance != outputBalance {
-			return fmt.Errorf("input and output balances don't "+
-				"match for asset %x: %d != %d", assetID[:],
-				inputBalance, outputBalance)
+
+	// An asset ID might only appear in the inputs or only in the outputs,
+	// so we compare the balances of the asset IDs of both.
+	for _, balances := range []map[asset.ID]uint64{
+		inputBalances, outputBalances,
+	} {
+		for assetID := range balances {
+			inputBalance := inputBalances[assetID]
+			outputBalance := outputBalances[assetID]
+			if inputBalance != outputBalance {
+				return fmt.Errorf("input and output balances "+
+					"don't match for asset %x: %d != %d",
+					assetID[:], inputBalance,
+					outputBalance)
+			}
 		}
 	}
 

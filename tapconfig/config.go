@@ -293,10 +293,6 @@ type Config struct {
 
 	RfqManager *rfq.Manager
 
-	PriceOracle rfq.PriceOracle
-
-	PriceOracleSendPeerID bool
-
 	UniverseStats universe.Telemetry
 
 	AuxLeafSigner *tapchannel.AuxLeafSigner

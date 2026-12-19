@@ -168,6 +168,20 @@ func (m *acceptWireMsgData) Validate() error {
 	return nil
 }
 
+// validateRateScales ensures that neither asset rate in the message has a
+// scale above MaxRateScale.
+func (m *acceptWireMsgData) validateRateScales() error {
+	if err := validateRateScale(m.InAssetRate.Val); err != nil {
+		return fmt.Errorf("in-asset rate: %w", err)
+	}
+
+	if err := validateRateScale(m.OutAssetRate.Val); err != nil {
+		return fmt.Errorf("out-asset rate: %w", err)
+	}
+
+	return nil
+}
+
 // Encode serializes the acceptWireMsgData to the given io.Writer.
 func (m *acceptWireMsgData) Encode(w io.Writer) error {
 	// Validate the message before encoding.
@@ -273,6 +287,13 @@ func NewIncomingAcceptFromWire(wireMsg WireMessage,
 	}
 
 	if err := msgData.Validate(); err != nil {
+		return nil, fmt.Errorf("unable to validate incoming "+
+			"quote accept message: %w", err)
+	}
+
+	// Bound the scale of the peer's rates. This is checked here rather
+	// than in Validate so that it applies to incoming messages only.
+	if err := msgData.validateRateScales(); err != nil {
 		return nil, fmt.Errorf("unable to validate incoming "+
 			"quote accept message: %w", err)
 	}

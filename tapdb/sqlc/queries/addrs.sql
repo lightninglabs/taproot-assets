@@ -130,6 +130,10 @@ SET
     script_key_id = EXCLUDED.script_key_id
 RETURNING id;
 
+-- name: DeleteAddrEventOutputs :exec
+DELETE FROM addr_event_outputs
+WHERE addr_event_id = $1;
+
 -- name: UpsertAddrEventProof :one
 INSERT INTO addr_event_proofs (
     addr_event_id, asset_proof_id, asset_id_fk

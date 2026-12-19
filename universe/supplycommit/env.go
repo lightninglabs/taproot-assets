@@ -373,6 +373,12 @@ func NewPreCommitFromProof(issuanceProof proof.Proof,
 
 	var zero PreCommitment
 
+	// Supply pre-commitments only exist for grouped assets.
+	if issuanceProof.Asset.GroupKey == nil {
+		return zero, fmt.Errorf("missing asset group key in issuance " +
+			"proof")
+	}
+
 	// Identify txOut in mint anchor transaction which corresponds to the
 	// supply pre-commitment output.
 	//

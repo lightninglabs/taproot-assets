@@ -42,7 +42,7 @@ const (
 	AppMajor uint = 0
 
 	// AppMinor defines the minor version of this binary.
-	AppMinor uint = 8
+	AppMinor uint = 9
 
 	// AppPatch defines the application patch for this binary.
 	AppPatch uint = 99

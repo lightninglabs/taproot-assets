@@ -2115,8 +2115,15 @@ func eVpktList(w io.Writer, val interface{}, buf *[8]byte) error {
 
 const maxNumVpkts = 1_000
 
-func dVpktList(r io.Reader, val interface{}, buf *[8]byte, _ uint64) error {
+func dVpktList(r io.Reader, val interface{}, buf *[8]byte, l uint64) error {
 	if typ, ok := val.(*VpktList); ok {
+		// The packets of the list follow each other, and other records
+		// can follow the list. The PSBT parser rejects trailing data on
+		// a reader that reports its remaining length, such as a
+		// bytes.Reader, so we parse them through a reader that is
+		// limited to the record and doesn't report it.
+		r = io.LimitReader(r, int64(l))
+
 		numPkts, err := tlv.ReadVarInt(r, buf)
 		if err != nil {
 			return err

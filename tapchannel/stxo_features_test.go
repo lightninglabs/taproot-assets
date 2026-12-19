@@ -8,12 +8,15 @@ import (
 
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lightninglabs/taproot-assets/asset"
+	"github.com/lightninglabs/taproot-assets/internal/test"
+	"github.com/lightninglabs/taproot-assets/internal/test/lndmock"
 	"github.com/lightninglabs/taproot-assets/mssmt"
 	"github.com/lightninglabs/taproot-assets/proof"
 	cmsg "github.com/lightninglabs/taproot-assets/tapchannelmsg"
 	"github.com/lightninglabs/taproot-assets/tapfeatures"
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/input"
+	"github.com/lightningnetwork/lnd/lntypes"
 	"github.com/lightningnetwork/lnd/lnwallet"
 	"github.com/lightningnetwork/lnd/lnwire"
 	"github.com/lightningnetwork/lnd/tlv"
@@ -172,6 +175,153 @@ func TestCommitmentSTXOFeatures(t *testing.T) {
 	)
 }
 
+// TestSTXOFeaturesUnion tests that the union of two sets of features has every
+// feature that is set in either of them, and that the spender leaves still
+// presuppose the STXOs.
+func TestSTXOFeaturesUnion(t *testing.T) {
+	t.Parallel()
+
+	all := STXOFeatures{STXO: true, Spender: true, SplitTreeV1: true}
+	testCases := []struct {
+		name string
+		a, b STXOFeatures
+		want STXOFeatures
+	}{{
+		name: "none",
+	}, {
+		name: "all and none",
+		a:    all,
+		want: all,
+	}, {
+		name: "none and all",
+		b:    all,
+		want: all,
+	}, {
+		name: "stxo and split tree v1",
+		a:    STXOFeatures{STXO: true},
+		b:    STXOFeatures{SplitTreeV1: true},
+		want: STXOFeatures{STXO: true, SplitTreeV1: true},
+	}, {
+		name: "stxo and spender",
+		a:    STXOFeatures{STXO: true},
+		b:    STXOFeatures{STXO: true, Spender: true},
+		want: STXOFeatures{STXO: true, Spender: true},
+	}, {
+		name: "spender without stxo",
+		a:    STXOFeatures{Spender: true},
+	}}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, tc.a.Union(tc.b))
+		})
+	}
+}
+
+// staticFeatureFetcher returns the same features for every channel.
+type staticFeatureFetcher struct {
+	features lnwire.FeatureVector
+}
+
+// GetChannelFeatures returns the fetcher's features.
+func (f staticFeatureFetcher) GetChannelFeatures(
+	lnwire.ChannelID) lnwire.FeatureVector {
+
+	return f.features
+}
+
+// TestLeafCreatorKeepsCommitmentFeatures tests that a new commitment keeps
+// the features its previous commitment recorded, even if the peer's features
+// no longer include them.
+func TestLeafCreatorKeepsCommitmentFeatures(t *testing.T) {
+	t.Parallel()
+
+	channel := newOneSidedChannel(t)
+
+	all := STXOFeatures{STXO: true, Spender: true, SplitTreeV1: true}
+	prevState := cmsg.NewCommitment(
+		nil, []*cmsg.AssetOutput{channel.assetOutput}, nil, nil,
+		lnwallet.CommitAuxLeaves{}, all.STXO, all.Spender,
+		all.SplitTreeV1,
+	)
+	var prevBlob bytes.Buffer
+	require.NoError(t, prevState.Encode(&prevBlob))
+
+	chanAssetState := cmsg.NewOpenChannel(
+		[]*cmsg.AssetOutput{channel.assetOutput}, 0, nil,
+	)
+	var chanBlob bytes.Buffer
+	require.NoError(t, chanAssetState.Encode(&chanBlob))
+
+	auxChanState := chanState
+	auxChanState.CustomBlob = lfn.Some[tlv.Blob](chanBlob.Bytes())
+
+	in := lnwallet.CommitDiffAuxInput{
+		ChannelState: auxChanState,
+		PrevBlob:     prevBlob.Bytes(),
+		UnfilteredView: lnwallet.AuxHtlcView{
+			NextHeight: 1,
+			FeePerKw:   1000,
+		},
+		WhoseCommit:  lntypes.Local,
+		OurBalance:   lnwire.MilliSatoshi(1_000_000_000),
+		TheirBalance: lnwire.MilliSatoshi(1_000_000_000),
+		KeyRing:      lndmock.RandCommitmentKeyRing(t),
+	}
+
+	// The peer's features are empty, as they are when its init message
+	// omits them.
+	bitFetcher := staticFeatureFetcher{
+		features: *lnwire.EmptyFeatureVector(),
+	}
+
+	newBlob, err := ApplyHtlcView(testChainParams, in, bitFetcher).Unpack()
+	require.NoError(t, err)
+
+	newState, err := cmsg.DecodeCommitment(newBlob.UnwrapOr(nil))
+	require.NoError(t, err)
+	require.Equal(t, all, CommitmentSTXOFeatures(newState))
+
+	// The leaves of the new commitment are the ones of a commitment that
+	// keeps the features as well.
+	result, err := FetchLeavesFromView(
+		testChainParams, in, bitFetcher,
+	).Unpack()
+	require.NoError(t, err)
+	require.Equal(t, newState.Leaves(), result.AuxLeaves.UnwrapOr(
+		lnwallet.CommitAuxLeaves{},
+	))
+}
+
+// TestCloseKeepsCommitmentFeatures tests that a co-op close keeps the features
+// the channel's commitment recorded, even if the peer's features no longer
+// include them.
+func TestCloseKeepsCommitmentFeatures(t *testing.T) {
+	t.Parallel()
+
+	ch := newLegacyCloseTestChannel(t)
+	commitState, err := cmsg.DecodeCommitment(ch.commitBlob)
+	require.NoError(t, err)
+
+	all := STXOFeatures{STXO: true, Spender: true, SplitTreeV1: true}
+	commitState.STXO.Val = all.STXO
+	commitState.Spender.Val = all.Spender
+	commitState.SplitTreeV1.Val = all.SplitTreeV1
+	ch.commitBlob = commitState.Bytes()
+
+	// The closer's negotiator has no features for the peer, as it does
+	// when the peer's init message omits them.
+	closeStore := NewSQLAuxCloseStore(newMemBlobStore(), errBlobMissing)
+	closer, _ := newLegacyCloseTestCloser(t, closeStore, &ch.fundingBlock)
+
+	local := newShutdownParty(t, ch.assetID)
+	remote := newShutdownParty(t, ch.assetID)
+	desc := ch.closeDesc(t, test.RandOp(t), local, remote, 500)
+
+	closeInfo, _, err := closer.buildCloseInfo(desc, false)
+	require.NoError(t, err)
+	require.Equal(t, all, closeInfo.stxoFeatures)
+}
+
 // TestSplitTreeVersion tests the branch version of the split commitment trees
 // of a set of features.
 func TestSplitTreeVersion(t *testing.T) {
@@ -215,8 +365,8 @@ func TestDecodeCloseInfoSTXOVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, chanClose.shutdownMsg)
 
-		info := chanClose.closeInfo
-		require.NotNil(t, info)
+		require.Len(t, chanClose.closeInfos, 1)
+		info := chanClose.closeInfos[0]
 		require.Equal(t, int64(12345), info.closeFee)
 		require.Equal(
 			t, STXOFeatures{STXO: supportSTXO}, info.stxoFeatures,
@@ -245,8 +395,8 @@ func TestDecodeCloseInfoSpenderVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, chanClose.shutdownMsg)
 
-	info := chanClose.closeInfo
-	require.NotNil(t, info)
+	require.Len(t, chanClose.closeInfos, 1)
+	info := chanClose.closeInfos[0]
 	require.Equal(t, int64(12345), info.closeFee)
 	require.Equal(
 		t, STXOFeatures{STXO: true, Spender: true}, info.stxoFeatures,

@@ -131,3 +131,13 @@ func TestUnmarshalAssetType(t *testing.T) {
 		})
 	}
 }
+
+// TestUnmarshalScriptKeyNil asserts that UnmarshalScriptKey rejects a nil
+// script key, as found in a request that omits its script key.
+func TestUnmarshalScriptKeyNil(t *testing.T) {
+	t.Parallel()
+
+	scriptKey, err := UnmarshalScriptKey(nil)
+	require.ErrorContains(t, err, "script key must be set")
+	require.Nil(t, scriptKey)
+}

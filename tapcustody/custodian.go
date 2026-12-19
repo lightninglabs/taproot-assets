@@ -1,6 +1,7 @@
 package tapcustody
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -18,10 +19,12 @@ import (
 	"github.com/lightninglabs/taproot-assets/address"
 	"github.com/lightninglabs/taproot-assets/asset"
 	mbox "github.com/lightninglabs/taproot-assets/authmailbox"
+	"github.com/lightninglabs/taproot-assets/commitment"
 	"github.com/lightninglabs/taproot-assets/fn"
 	"github.com/lightninglabs/taproot-assets/proof"
 	"github.com/lightninglabs/taproot-assets/tapnode"
 	"github.com/lightninglabs/taproot-assets/tapreorg"
+	"github.com/lightninglabs/taproot-assets/tapsend"
 	"github.com/lightninglabs/taproot-assets/taptls"
 	lfn "github.com/lightningnetwork/lnd/fn/v2"
 	"github.com/lightningnetwork/lnd/keychain"
@@ -578,7 +581,7 @@ func (c *Custodian) mainEventLoop() error {
 		// synchronously by checkProofAvailable above.
 		c.Goroutine(func() error {
 			return c.receiveProofs(
-				event.Addr.Tap, event.Outpoint, event.Outputs,
+				event.Addr, event.Outpoint, event.Outputs,
 				event.ConfirmationHeight,
 			)
 		}, func(err error) {
@@ -822,7 +825,7 @@ func (c *Custodian) inspectWalletTx(walletTx *lndclient.Transaction) error {
 				)
 				c.Goroutine(func() error {
 					return c.receiveProofs(
-						tapAddr, op,
+						event.Addr, op,
 						event.Outputs,
 						event.ConfirmationHeight,
 					)
@@ -876,7 +879,7 @@ func (c *Custodian) inspectWalletTx(walletTx *lndclient.Transaction) error {
 		// proof into our local DB.
 		c.Goroutine(func() error {
 			return c.receiveProofs(
-				addr, op, event.Outputs,
+				event.Addr, op, event.Outputs,
 				event.ConfirmationHeight,
 			)
 		}, func(err error) {
@@ -895,31 +898,91 @@ func (c *Custodian) inspectWalletTx(walletTx *lndclient.Transaction) error {
 }
 
 // receiveProofs attempts to receive proofs for all outputs of the given
-// address and outpoint via the proof courier service. It will iterate over
-// the outputs and call receiveProof for each one.
-func (c *Custodian) receiveProofs(addr *address.Tap, op wire.OutPoint,
-	outputs map[asset.ID]address.AssetOutput, confHeight uint32) error {
+// address and outpoint via the proof courier service. It fetches the proof of
+// each output before it imports any of them. For a V2 address, the outputs
+// become those of the event only once their proofs were checked against them.
+func (c *Custodian) receiveProofs(addr *address.AddrWithKeyInfo,
+	op wire.OutPoint, outputs map[asset.ID]address.AssetOutput,
+	confHeight uint32) error {
 
+	// A courier may still be delivering its receipt to the sender after it
+	// returned a proof, so the context outlives the imports.
+	ctx, cancel := c.WithCtxQuitNoTimeout()
+	defer cancel()
+
+	proofs := make([]*proof.AnnotatedProof, 0, len(outputs))
 	for assetID, output := range outputs {
-		err := c.receiveProof(addr, op, assetID, output.ScriptKey)
+		addrProof, err := c.fetchProof(
+			ctx, addr.Tap, op, assetID, output.ScriptKey,
+		)
 		if err != nil {
 			return fmt.Errorf("unable to receive proof for output "+
 				"%s (script key %x) in %s: %w", assetID,
 				output.ScriptKey.PubKey.SerializeCompressed(),
 				op.String(), err)
 		}
+
+		// We're shutting down.
+		if addrProof == nil {
+			return nil
+		}
+
+		proofs = append(proofs, addrProof)
+	}
+
+	// The output key of a V0 or V1 address already pins the content of the
+	// output it detects. A V2 output is only announced by the sender, in a
+	// send fragment that anyone can post. So the outputs of a V2 event are
+	// only set from a fragment whose outputs match their proofs.
+	if addr.Version >= address.V2 {
+		err := checkProofOutputs(addr, outputs, proofs)
+		if err != nil {
+			return err
+		}
+
+		err = verifyReceiveOutput(addr.Tap, op, proofs)
+		if err != nil {
+			return err
+		}
+	}
+
+	// Every proof of the output must verify before any of them is
+	// imported. Each import commits on its own, so a proof that only fails
+	// verification on its own import would leave the assets imported
+	// before it in an output that also commits to an asset we hold no
+	// valid proof for, which we could never spend.
+	if err := c.verifyReceiveProofs(proofs); err != nil {
+		return err
+	}
+
+	// Only now that the proofs are known to be valid do the outputs of
+	// the fragment become those of the V2 event.
+	if addr.Version >= address.V2 {
+		ctxt, cancel := c.CtxBlocking()
+		_, err := c.cfg.AddrBook.SetEventOutputs(
+			ctxt, addr, op, outputs,
+		)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("unable to set event outputs: %w",
+				err)
+		}
+	}
+
+	for _, addrProof := range proofs {
+		if err := c.importProof(addrProof); err != nil {
+			return err
+		}
 	}
 
 	return nil
 }
 
-// receiveProof attempts to receive a proof for the given address and outpoint
-// via the proof courier service.
-func (c *Custodian) receiveProof(addr *address.Tap, op wire.OutPoint,
-	assetID asset.ID, scriptKey asset.ScriptKey) error {
-
-	ctx, cancel := c.WithCtxQuitNoTimeout()
-	defer cancel()
+// fetchProof fetches the proof for the given address and outpoint from the
+// proof courier service. It returns no proof if the context is done.
+func (c *Custodian) fetchProof(ctx context.Context, addr *address.Tap,
+	op wire.OutPoint, assetID asset.ID,
+	scriptKey asset.ScriptKey) (*proof.AnnotatedProof, error) {
 
 	scriptKeyBytes := scriptKey.PubKey.SerializeCompressed()
 	log.Debugf("Waiting to receive proof for script key %x", scriptKeyBytes)
@@ -930,15 +993,13 @@ func (c *Custodian) receiveProof(addr *address.Tap, op wire.OutPoint,
 		ctx, &addr.ProofCourierAddr, true,
 	)
 	if err != nil {
-		return fmt.Errorf("unable to initiate proof courier service "+
-			"handle: %w", err)
+		return nil, fmt.Errorf("unable to initiate proof courier "+
+			"service handle: %w", err)
 	}
 
-	// Update courier handle events subscribers before attempting to
-	// retrieve proof.
-	c.statusEventsSubsMtx.Lock()
-	courier.SetSubscribers(c.statusEventsSubs)
-	c.statusEventsSubsMtx.Unlock()
+	// The courier publishes its events, such as backoff waits, to our
+	// status event subscribers, through our publisher, which guards them.
+	courier.SetEventPublisher(c.publishSubscriberStatusEvent)
 
 	// Sleep to give the sender an opportunity to transfer the proof to the
 	// proof courier service. Without this delay our first attempt at
@@ -950,7 +1011,7 @@ func (c *Custodian) receiveProof(addr *address.Tap, op wire.OutPoint,
 			"retrieve proof")
 
 	case <-ctx.Done():
-		return nil
+		return nil, nil
 	}
 
 	// Attempt to receive proof via proof courier service.
@@ -971,20 +1032,58 @@ func (c *Custodian) receiveProof(addr *address.Tap, op wire.OutPoint,
 
 	addrProof, err := courier.ReceiveProof(ctx, recipient, loc)
 	if err != nil {
-		return fmt.Errorf("unable to receive proof using courier: %w",
-			err)
+		return nil, fmt.Errorf("unable to receive proof using "+
+			"courier: %w", err)
 	}
 
 	log.Debugf("Proof received (script_key=%x, asset_id=%x)",
 		scriptKeyBytes, assetID[:])
 
-	ctx, cancel = c.CtxBlocking()
+	return addrProof, nil
+}
+
+// verifyReceiveProofs fully verifies every received proof of a receive. Each
+// proof gets the same timeout as its import.
+func (c *Custodian) verifyReceiveProofs(
+	proofs []*proof.AnnotatedProof) error {
+
+	verifier := c.cfg.ProofVerifier
+	if verifier == nil {
+		verifier = &proof.BaseVerifier{}
+	}
+
+	for _, addrProof := range proofs {
+		ctx, cancel := c.CtxBlocking()
+		_, err := verifier.Verify(
+			ctx, bytes.NewReader(addrProof.Blob),
+			c.verifierCtx(ctx, nil),
+		)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("unable to verify received proof: "+
+				"%w", err)
+		}
+	}
+
+	return nil
+}
+
+// importProof verifies a received proof and takes the asset it proves into
+// custody.
+func (c *Custodian) importProof(addrProof *proof.AnnotatedProof) error {
+	ctx, cancel := c.CtxBlocking()
 	defer cancel()
 
-	err = c.StakeReceive(ctx, addrProof)
+	err := c.StakeReceive(ctx, addrProof)
 	if err != nil {
+		var assetID []byte
+		if addrProof.AssetID != nil {
+			assetID = addrProof.AssetID[:]
+		}
+
 		return fmt.Errorf("unable to import proofs script_key=%x, "+
-			"asset_id=%x: %w", scriptKeyBytes, assetID[:], err)
+			"asset_id=%x: %w",
+			addrProof.ScriptKey.SerializeCompressed(), assetID, err)
 	}
 
 	// The proof is now verified and in custody. We will now finalize
@@ -993,6 +1092,209 @@ func (c *Custodian) receiveProof(addr *address.Tap, op wire.OutPoint,
 	c.proofSubscription.NewItemCreated.ChanIn() <- addrProof.Blob
 
 	return nil
+}
+
+// checkProofOutputs returns an error unless the proofs match the given outputs
+// one to one: the asset of each proof must match the address and be one of the
+// outputs, with that output's script key and amount, and no two proofs may be
+// of the same output.
+func checkProofOutputs(addr *address.AddrWithKeyInfo,
+	outputs map[asset.ID]address.AssetOutput,
+	proofs []*proof.AnnotatedProof) error {
+
+	if len(proofs) != len(outputs) {
+		return fmt.Errorf("received %d proofs for %d outputs",
+			len(proofs), len(outputs))
+	}
+
+	seen := make(map[asset.ID]struct{}, len(proofs))
+	for _, addrProof := range proofs {
+		tip, err := addrProof.Blob.AsSingleProof()
+		if err != nil {
+			return fmt.Errorf("unable to decode proof: %w", err)
+		}
+
+		assetID := tip.Asset.ID()
+		if !AddrMatchesAsset(addr, &tip.Asset) {
+			return fmt.Errorf("received asset %s doesn't match "+
+				"address", assetID)
+		}
+
+		output, ok := outputs[assetID]
+		if !ok {
+			return fmt.Errorf("received asset %s has no output",
+				assetID)
+		}
+
+		// A courier could return the proof of one output at the
+		// locator of another, which would leave that other output
+		// unchecked.
+		if _, ok := seen[assetID]; ok {
+			return fmt.Errorf("received more than one proof of "+
+				"asset %s", assetID)
+		}
+		seen[assetID] = struct{}{}
+
+		scriptKey := tip.Asset.ScriptKey.PubKey
+		if scriptKey == nil || output.ScriptKey.PubKey == nil ||
+			!scriptKey.IsEqual(output.ScriptKey.PubKey) {
+
+			return fmt.Errorf("received asset %s doesn't have "+
+				"the script key of its output", assetID)
+		}
+
+		if tip.Asset.Amount != output.Amount {
+			return fmt.Errorf("received amount %d of asset %s "+
+				"doesn't match output amount %d",
+				tip.Asset.Amount, assetID, output.Amount)
+		}
+	}
+
+	return nil
+}
+
+// ErrUndisclosedAssets is returned for a receive whose anchor output commits
+// to assets that its proofs don't disclose.
+var ErrUndisclosedAssets = errors.New("anchor output commits to assets the " +
+	"proofs do not disclose")
+
+// verifyReceiveOutput checks that the anchor output of a receive commits to
+// exactly the assets of its proofs and the alt leaves they disclose. A wallet
+// must re-anchor every asset of an output it spends, so it can't spend an
+// output that holds an asset it has no proof for. The proofs are verified on
+// import; a proof whose anchor transaction differs from the chain fails there.
+func verifyReceiveOutput(addr *address.Tap, op wire.OutPoint,
+	proofs []*proof.AnnotatedProof) error {
+
+	if len(proofs) == 0 {
+		return fmt.Errorf("no proofs for the receive in %v", op)
+	}
+
+	var (
+		assets    []*asset.Asset
+		altLeaves []asset.AltLeaf[asset.Asset]
+		version   commitment.TapCommitmentVersion
+		pkScript  []byte
+	)
+	for idx, addrProof := range proofs {
+		tip, err := addrProof.Blob.AsSingleProof()
+		if err != nil {
+			return fmt.Errorf("unable to decode proof: %w", err)
+		}
+
+		if err := tip.Asset.Validate(); err != nil {
+			return fmt.Errorf("proof for %v has invalid asset: %w",
+				op, err)
+		}
+
+		if tip.OutPoint() != op {
+			return fmt.Errorf("proof for %v anchors %v", op,
+				tip.OutPoint())
+		}
+
+		commitmentProof := tip.InclusionProof.CommitmentProof
+		if commitmentProof == nil {
+			return fmt.Errorf("proof for %v has no commitment "+
+				"proof", op)
+		}
+
+		if err := asset.ValidAltLeaves(tip.AltLeaves); err != nil {
+			return fmt.Errorf("proof for %v has invalid alt "+
+				"leaves: %w", op, err)
+		}
+
+		assets = append(assets, tip.Asset.Copy())
+
+		proofVersion := commitmentProof.TaprootAssetProof.Version
+		if idx == 0 {
+			outIdx := tip.InclusionProof.OutputIndex
+			if int(outIdx) >= len(tip.AnchorTx.TxOut) {
+				return fmt.Errorf("proof for %v names output "+
+					"%d of %d", op, outIdx,
+					len(tip.AnchorTx.TxOut))
+			}
+
+			pkScript = tip.AnchorTx.TxOut[outIdx].PkScript
+			altLeaves = asset.CopyAltLeaves(tip.AltLeaves)
+			version = proofVersion
+
+			continue
+		}
+
+		if proofVersion != version {
+			return fmt.Errorf("proof for %v disagrees on "+
+				"commitment version (%d != %d)", op,
+				proofVersion, version)
+		}
+
+		sameAltLeaves, err := equalAltLeaves(altLeaves, tip.AltLeaves)
+		if err != nil {
+			return fmt.Errorf("unable to compare alt leaves "+
+				"for %v: %w", op, err)
+		}
+		if !sameAltLeaves {
+			return fmt.Errorf("%w: proofs disagree on alt leaves "+
+				"for %v", ErrUndisclosedAssets, op)
+		}
+	}
+
+	tapCommitment, err := commitment.FromAssets(&version, assets...)
+	if err != nil {
+		return fmt.Errorf("unable to build anchor commitment: %w", err)
+	}
+
+	err = tapCommitment.MergeAltLeaves(altLeaves)
+	if err != nil {
+		return fmt.Errorf("unable to merge alt leaves: %w", err)
+	}
+
+	script, _, _, err := tapsend.AnchorOutputScript(
+		&addr.InternalKey, addr.TapscriptSibling, tapCommitment,
+	)
+	if err != nil {
+		return fmt.Errorf("unable to build anchor script: %w", err)
+	}
+
+	if !bytes.Equal(script, pkScript) {
+		return fmt.Errorf("%w: %v", ErrUndisclosedAssets, op)
+	}
+
+	return nil
+}
+
+// equalAltLeaves reports whether two valid alt leaf slices commit to the same
+// set of leaves, regardless of slice order.
+func equalAltLeaves(a, b []asset.AltLeaf[asset.Asset]) (bool, error) {
+	if len(a) != len(b) {
+		return false, nil
+	}
+	if len(a) == 0 {
+		return true, nil
+	}
+
+	byKey := make(map[[32]byte][]byte, len(a))
+	for _, leaf := range asset.FromAltLeaves(a) {
+		node, err := leaf.Leaf()
+		if err != nil {
+			return false, err
+		}
+
+		byKey[leaf.AssetCommitmentKey()] = node.Value
+	}
+
+	for _, leaf := range asset.FromAltLeaves(b) {
+		node, err := leaf.Leaf()
+		if err != nil {
+			return false, err
+		}
+
+		expected, ok := byKey[leaf.AssetCommitmentKey()]
+		if !ok || !bytes.Equal(expected, node.Value) {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 // mapToTapAddr attempts to match a transaction output to a Taproot Asset
@@ -1221,6 +1523,21 @@ msgLoop:
 			len(fragment.Outputs))
 
 		op := fragment.OutPoint
+		err = checkFragmentOutputs(tapAddr.Tap, fragment)
+		if err != nil {
+			c.publishSubscriberStatusEvent(
+				NewAssetReceiveErrorEvent(
+					err, *tapAddr.Tap, op, 0,
+					address.StatusTransactionDetected,
+				),
+			)
+
+			log.Errorf("Send fragment doesn't match address: %v",
+				err)
+
+			continue
+		}
+
 		outputs := make(map[asset.ID]address.AssetOutput)
 		for assetID, output := range fragment.Outputs {
 			scriptKey, err := asset.DeriveUniqueScriptKey(
@@ -1397,7 +1714,7 @@ msgLoop:
 		))
 		c.Goroutine(func() error {
 			err := c.receiveProofs(
-				tapAddr.Tap, fragment.OutPoint, outputs,
+				tapAddr, fragment.OutPoint, outputs,
 				fragment.BlockHeight,
 			)
 			if err != nil {
@@ -1481,6 +1798,35 @@ func (c *Custodian) decryptMailboxMsg(ctx context.Context,
 	return proof.DecryptSendFragment(ctx, msg, deriveSharedKey)
 }
 
+// checkFragmentOutputs returns an error if, for an address without a group key,
+// an output of the send fragment is for an asset other than the address's, or
+// if, for an address with a non-zero amount, the output amounts don't add up
+// to the address's amount.
+func checkFragmentOutputs(addr *address.Tap,
+	fragment *proof.SendFragment) error {
+
+	var total uint64
+	for assetID, output := range fragment.Outputs {
+		if addr.GroupKey == nil && assetID != addr.AssetID {
+			return fmt.Errorf("output asset ID %v doesn't match "+
+				"address asset ID %v", assetID, addr.AssetID)
+		}
+
+		sum := total + output.Amount
+		if sum < total {
+			return fmt.Errorf("output amounts overflow")
+		}
+		total = sum
+	}
+
+	if addr.Amount != 0 && total != addr.Amount {
+		return fmt.Errorf("output amounts add up to %d, address "+
+			"amount is %d", total, addr.Amount)
+	}
+
+	return nil
+}
+
 // checkProofAvailable checks the proof storage if a proof for the given event
 // is already available. If it is, and it checks out, the event is updated.
 func (c *Custodian) checkProofAvailable(event *address.Event) (bool, error) {
@@ -1491,6 +1837,13 @@ func (c *Custodian) checkProofAvailable(event *address.Event) (bool, error) {
 		*event.Addr.Tap, event.Outpoint, event.ConfirmationHeight,
 		address.StatusTransactionConfirmed,
 	))
+
+	// The proofs of a V2 receive are only imported by receiveProofs,
+	// which first checks that they disclose the full content of the
+	// anchor output.
+	if event.Addr.UsesSendManifests() {
+		return false, nil
+	}
 
 	// We check if the local proof is already available. We check the same
 	// source that would notify us and not the proof archive (which might
@@ -1590,12 +1943,21 @@ func (c *Custodian) mapProofToEvent(p proof.Blob) error {
 		// We capture the matching event so we can use it in error
 		// paths to publish error events to subscribers.
 		matchingEvent, ok := c.events[lastProof.OutPoint()]
-		addrMatches := ok && AddrMatchesAsset(
-			matchingEvent.Addr,
-			&lastProof.Asset,
-		)
-		if !addrMatches {
+		eventMatches := ok &&
+			EventMatchesProof(matchingEvent, lastProof)
+		if !eventMatches {
 			log.Debugf("Proof doesn't match any events, skipping.")
+			return nil
+		}
+
+		// The proofs of a V2 receive are only imported by
+		// receiveProofs, which first checks that they disclose the
+		// full content of the anchor output. A proof that reaches us
+		// through the local universe is left to that path.
+		if matchingEvent.Addr.UsesSendManifests() {
+			log.Debugf("Leaving proof for V2 receive %v to the "+
+				"proof courier", matchingEvent.Outpoint)
+
 			return nil
 		}
 
@@ -1681,6 +2043,36 @@ func (c *Custodian) mapProofToEvent(p proof.Blob) error {
 
 	// Check if any of our in-flight events match the last proof's state.
 	for _, event := range c.events {
+		// The outputs of a V2 event are set once the proofs of a send
+		// fragment were checked against them, which the cached event
+		// may predate. So we match the proof against the event as the
+		// database holds it.
+		if event.Addr.UsesSendManifests() &&
+			event.Outpoint == lastProof.OutPoint() {
+
+			ctxt, cancel := c.WithCtxQuit()
+			dbEvent, err := c.cfg.AddrBook.QueryEvent(
+				ctxt, event.Addr, event.Outpoint,
+			)
+			cancel()
+			if err != nil {
+				c.publishSubscriberStatusEvent(
+					NewAssetReceiveErrorEvent(
+						err, *event.Addr.Tap,
+						event.Outpoint,
+						event.ConfirmationHeight,
+						event.Status,
+					),
+				)
+
+				return fmt.Errorf("error querying event: %w",
+					err)
+			}
+
+			event = dbEvent
+			c.events[event.Outpoint] = event
+		}
+
 		matches := EventMatchesProof(event, lastProof)
 		if !matches {
 			log.Debugf("Proof with op %s doesn't match event with "+
@@ -1782,6 +2174,7 @@ func (c *Custodian) setReceiveCompleted(event *address.Event,
 	// authority on what the receive holds — the proof-file mirror
 	// trails it through the outbox, and a mirror still catching up
 	// must not hold the event back.
+	var receivedProofs []*proof.AnnotatedProof
 	for assetID, output := range event.Outputs {
 		loc := proof.Locator{
 			AssetID:   &assetID,
@@ -1803,6 +2196,47 @@ func (c *Custodian) setReceiveCompleted(event *address.Event,
 				output.ScriptKey.PubKey.SerializeCompressed())
 
 			return nil
+		}
+
+		// For an address that uses send manifests, the received asset
+		// must match the address and the amount of the event output.
+		if !event.Addr.UsesSendManifests() {
+			continue
+		}
+
+		blob, received, err := c.receivedProof(ctxt, loc)
+		if err != nil {
+			return fmt.Errorf("error fetching received asset %s: "+
+				"%w", assetID, err)
+		}
+
+		if !AddrMatchesAsset(event.Addr, received) {
+			return fmt.Errorf("received asset %s doesn't match "+
+				"address", assetID)
+		}
+
+		if received.Amount != output.Amount {
+			return fmt.Errorf("received amount %d of asset %s "+
+				"doesn't match event output amount %d",
+				received.Amount, assetID, output.Amount)
+		}
+
+		receivedProofs = append(receivedProofs, &proof.AnnotatedProof{
+			Locator: loc,
+			Blob:    blob,
+		})
+	}
+
+	// A proof can reach the archive by a path that doesn't check the
+	// anchor output of a receive that uses send manifests, such as an
+	// import over RPC. So the event is only completed once its proofs
+	// disclose the full content of the output.
+	if event.Addr.UsesSendManifests() {
+		err = verifyReceiveOutput(
+			event.Addr.Tap, event.Outpoint, receivedProofs,
+		)
+		if err != nil {
+			return err
 		}
 	}
 
@@ -1830,6 +2264,31 @@ func (c *Custodian) setReceiveCompleted(event *address.Event,
 	))
 
 	return nil
+}
+
+// receivedProof returns the proof that the proof archive holds for the given
+// locator, and the asset of its last state.
+func (c *Custodian) receivedProof(ctx context.Context,
+	loc proof.Locator) (proof.Blob, *asset.Asset, error) {
+
+	blob, err := c.cfg.ProofArchive.FetchProof(ctx, loc)
+	if err != nil {
+		return nil, nil, fmt.Errorf("unable to fetch proof: %w", err)
+	}
+
+	file, err := blob.AsFile()
+	if err != nil {
+		return nil, nil, fmt.Errorf("unable to decode proof file: %w",
+			err)
+	}
+
+	lastProof, err := file.LastProof()
+	if err != nil {
+		return nil, nil, fmt.Errorf("unable to decode last proof: %w",
+			err)
+	}
+
+	return blob, &lastProof.Asset, nil
 }
 
 // RegisterSubscriber adds a new subscriber to the set of subscribers that will
@@ -1939,6 +2398,11 @@ func isWalletTaprootOutput(out *lnrpc.OutputDetail) bool {
 // AddrMatchesAsset returns true if the given asset state (ID, group key,
 // script key) matches the state represented in the address.
 func AddrMatchesAsset(addr *address.AddrWithKeyInfo, a *asset.Asset) bool {
+	// An asset without a script key can't match the address' script key.
+	if a.ScriptKey.PubKey == nil {
+		return false
+	}
+
 	groupKeyBothNil := (addr.GroupKey == nil) && (a.GroupKey == nil)
 	groupKeyNoneNil := (addr.GroupKey != nil) && (a.GroupKey != nil)
 
@@ -1948,7 +2412,7 @@ func AddrMatchesAsset(addr *address.AddrWithKeyInfo, a *asset.Asset) bool {
 		return false
 	}
 
-	groupKeyEqual := groupKeyBothNil ||
+	groupKeyEqual := groupKeyNoneNil &&
 		addr.GroupKey.IsEqual(&a.GroupKey.GroupPubKey)
 
 	assetIDEqual := addr.AssetID == a.ID()
@@ -1977,11 +2441,23 @@ func AddrMatchesAsset(addr *address.AddrWithKeyInfo, a *asset.Asset) bool {
 }
 
 // EventMatchesProof returns true if the given event matches the given proof.
+// For an address that uses send manifests, the proof matches if its asset ID
+// and script key are those of one of the event's outputs.
 func EventMatchesProof(event *address.Event, p *proof.Proof) bool {
 	log.Tracef("EventMatchesProof: event_op=%s, proof_op=%s",
 		event.Outpoint, p.OutPoint())
-	return AddrMatchesAsset(event.Addr, &p.Asset) &&
-		event.Outpoint == p.OutPoint()
+
+	if event.Outpoint != p.OutPoint() {
+		return false
+	}
+
+	if !event.Addr.UsesSendManifests() {
+		return AddrMatchesAsset(event.Addr, &p.Asset)
+	}
+
+	output, ok := event.Outputs[p.Asset.ID()]
+
+	return ok && output.ScriptKey.PubKey.IsEqual(p.Asset.ScriptKey.PubKey)
 }
 
 // verifierCtx returns a verifier context that can be used to verify proofs.

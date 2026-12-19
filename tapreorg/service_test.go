@@ -1238,7 +1238,8 @@ func TestWatcherRestart(t *testing.T) {
 // verify-on-adoption pass would flip the candidate off-chain, the
 // spend redelivery would dedup against the stale subscription, and
 // the anchoring would sit unwitnessed with its witness confirmed.
-// Hinting from the trigger set instead recovers the new location.
+// The clamped hint, never above the trigger set's, recovers the new
+// location.
 func TestWatcherRestartReorgBelowRecordedHeight(t *testing.T) {
 	t.Parallel()
 
@@ -2010,10 +2011,11 @@ func TestWatcherSweepRebuildsGrownSensor(t *testing.T) {
 
 // TestWatcherZeroTriggerHint pins the hint a trigger registered
 // without one is subscribed under: the anchoring's registration
-// height. The notifier refuses a zero hint outright, so passing it
-// through would leave the anchoring blind, and a site that does not
-// know when an outpoint was created must not have to guess a height
-// so low that the notifier rescans the chain from there.
+// height, lowered by the deepest re-org its threshold admits. The
+// notifier refuses a zero hint outright, so passing it through would
+// leave the anchoring blind, and a site that does not know when an
+// outpoint was created must not have to guess a height so low that
+// the notifier rescans the chain from there.
 func TestWatcherZeroTriggerHint(t *testing.T) {
 	t.Parallel()
 
@@ -2038,7 +2040,7 @@ func TestWatcherZeroTriggerHint(t *testing.T) {
 	}, settleTimeout, settleTick)
 	hint, ok := h.sim.SpendHint(op)
 	require.True(t, ok)
-	require.Equal(t, registeredAt, hint)
+	require.Equal(t, registeredAt-(spec.Threshold-1), hint)
 
 	// The sensor is whole: the satisfying spend witnesses through it.
 	h.sim.MineBlock(sat)
@@ -2728,11 +2730,11 @@ func TestWatcherStaleForeclosureCertification(t *testing.T) {
 // staged foreclosing evidence records the height it certified against
 // before a restart; a re-org during the downtime replays the
 // foreclosing transaction lower. The recovered child's certification
-// subscription must hint from the parent's trigger set, not from the
-// staged evidence's recorded height: a hint above the transaction's
-// new location would hide it from the historical rescan for good on
-// backends without a transaction index, and the cascade would never
-// certify. The parent is terminal (abandoned) throughout recovery, so
+// subscription must not hint from the staged evidence's recorded
+// height as it stands: a hint above the transaction's new location
+// would hide it from the historical rescan for good on backends
+// without a transaction index, and the cascade would never certify.
+// The parent is terminal (abandoned) throughout recovery, so
 // no parent-side rederivation can correct the staging: the
 // subscription's own hint is the only path to certification.
 func TestWatcherRestartReorgBelowForeclosureHeight(t *testing.T) {
@@ -2956,6 +2958,13 @@ func TestWatcherForeclosureOffChainDowngrade(t *testing.T) {
 // The harness (database, sim, watcher) is shared across iterations
 // for speed; each iteration uses fresh outpoints and candidates, so
 // prior iterations' anchorings cannot influence its assertions.
+//
+// Re-org depths are drawn regardless of the threshold, and live phases
+// must follow the chain all the same, which holds only while every
+// subscription can find what it must: the trigger carries a hint of
+// one, as a backend with a transaction index effectively does. The
+// sites' hints are the world tests' (TestWatcherWorldInContract,
+// TestWatcherWorldDeep).
 func TestWatcherRapid(t *testing.T) {
 	h := newHarness(t)
 	h.start()
