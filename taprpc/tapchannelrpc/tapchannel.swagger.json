@@ -181,6 +181,39 @@
         ]
       }
     },
+    "/v1/taproot-assets/channels/invoices/lookup": {
+      "post": {
+        "summary": "litcli: `ln lookupinvoice`\nLookupInvoice is a wrapper around lnd's invoicesrpc.LookupInvoiceV2 method\nthat returns a single invoice along with the decoded asset amounts that the\ninvoice's HTLCs carry, so that callers don't need to parse the custom\nchannel data themselves. All request fields behave the same way as they do\nfor lnd's invoicesrpc.LookupInvoiceV2 RPC method. A NotFound error is\nreturned if the invoice exists but does not involve any Taproot Asset.",
+        "operationId": "TaprootAssetChannels_LookupInvoice",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/tapchannelrpcAssetInvoice"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/tapchannelrpcLookupInvoiceRequest"
+            }
+          }
+        ],
+        "tags": [
+          "TaprootAssetChannels"
+        ]
+      }
+    },
     "/v1/taproot-assets/channels/invoices/subscribe": {
       "post": {
         "summary": "litcli: `ln subscribeinvoices`\nSubscribeInvoices is a wrapper around lnd's lnrpc.SubscribeInvoices method\nthat only streams invoices that involve at least one Taproot Asset. The full\nlnd invoice is returned along with the decoded asset amounts that the\ninvoice's HTLCs carry, so that callers don't need to parse the custom\nchannel data themselves. All request fields behave the same way as they do\nfor lnd's lnrpc.SubscribeInvoices RPC method.",
@@ -248,6 +281,39 @@
             "required": true,
             "schema": {
               "$ref": "#/definitions/tapchannelrpcListPaymentsRequest"
+            }
+          }
+        ],
+        "tags": [
+          "TaprootAssetChannels"
+        ]
+      }
+    },
+    "/v1/taproot-assets/channels/payments/lookup": {
+      "post": {
+        "summary": "litcli: `ln lookuppayment`\nLookupPayment returns the current state of a single payment along with the\ndecoded asset amounts that the payment's HTLCs carry, so that callers don't\nneed to parse the custom channel data themselves. It is a unary\nalternative to TrackPayment, useful for payments that have already reached\na final state. A NotFound error is returned if the payment exists but does\nnot involve any Taproot Asset.",
+        "operationId": "TaprootAssetChannels_LookupPayment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/tapchannelrpcAssetPayment"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/tapchannelrpcLookupPaymentRequest"
             }
           }
         ],
@@ -450,6 +516,37 @@
       ],
       "default": "UNKNOWN",
       "description": " - UNKNOWN: Deprecated. This status will never be returned.\n - IN_FLIGHT: Payment has inflight HTLCs.\n - SUCCEEDED: Payment is settled.\n - FAILED: Payment is failed.\n - INITIATED: Payment is created and has not attempted any HTLCs."
+    },
+    "invoicesrpcLookupInvoiceMsg": {
+      "type": "object",
+      "properties": {
+        "payment_hash": {
+          "type": "string",
+          "format": "byte",
+          "description": "When using REST, this field must be encoded as base64."
+        },
+        "payment_addr": {
+          "type": "string",
+          "format": "byte"
+        },
+        "set_id": {
+          "type": "string",
+          "format": "byte"
+        },
+        "lookup_modifier": {
+          "$ref": "#/definitions/invoicesrpcLookupModifier"
+        }
+      }
+    },
+    "invoicesrpcLookupModifier": {
+      "type": "string",
+      "enum": [
+        "DEFAULT",
+        "HTLC_SET_ONLY",
+        "HTLC_SET_BLANK"
+      ],
+      "default": "DEFAULT",
+      "description": " - DEFAULT: The default look up modifier, no look up behavior is changed.\n - HTLC_SET_ONLY: Indicates that when a look up is done based on a set_id, then only that set\nof HTLCs related to that set ID should be returned.\n - HTLC_SET_BLANK: Indicates that when a look up is done using a payment_addr, then no HTLCs\nrelated to the payment_addr should be returned. This is useful when one\nwants to be able to obtain the set of associated setIDs with a given\ninvoice, then look up the sub-invoices \"projected\" by that set ID."
     },
     "lnrpcAMP": {
       "type": "object",
@@ -2165,6 +2262,25 @@
           "type": "string",
           "format": "uint64",
           "description": "The index of the last item in the set of returned payments. This can be\nused to seek further, pagination style. Mirrors the value returned by\nlnd's lnrpc.ListPayments."
+        }
+      }
+    },
+    "tapchannelrpcLookupInvoiceRequest": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/definitions/invoicesrpcLookupInvoiceMsg",
+          "description": "The standard lnd invoice lookup request. All fields behave the same way\nas they do for lnd's invoicesrpc.LookupInvoiceV2 RPC method (see the API\ndocs at\nhttps://lightning.engineering/api-docs/api/lnd/invoices/lookup-invoice-v2\nfor more details)."
+        }
+      }
+    },
+    "tapchannelrpcLookupPaymentRequest": {
+      "type": "object",
+      "properties": {
+        "payment_hash": {
+          "type": "string",
+          "format": "byte",
+          "description": "The hash of the payment to look up."
         }
       }
     },

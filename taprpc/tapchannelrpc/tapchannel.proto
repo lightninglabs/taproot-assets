@@ -5,6 +5,7 @@ package tapchannelrpc;
 option go_package = "github.com/lightninglabs/taproot-assets/taprpc/tapchannelrpc";
 
 import "rfqrpc/rfq.proto";
+import "invoicesrpc/invoices.proto";
 import "lightning.proto";
 import "routerrpc/router.proto";
 import "taprootassets.proto";
@@ -104,6 +105,26 @@ service TaprootAssetChannels {
     for lnd's routerrpc.TrackPaymentV2 RPC method.
     */
     rpc TrackPayment (TrackPaymentRequest) returns (stream AssetPayment);
+
+    /* litcli: `ln lookupinvoice`
+    LookupInvoice is a wrapper around lnd's invoicesrpc.LookupInvoiceV2 method
+    that returns a single invoice along with the decoded asset amounts that the
+    invoice's HTLCs carry, so that callers don't need to parse the custom
+    channel data themselves. All request fields behave the same way as they do
+    for lnd's invoicesrpc.LookupInvoiceV2 RPC method. A NotFound error is
+    returned if the invoice exists but does not involve any Taproot Asset.
+    */
+    rpc LookupInvoice (LookupInvoiceRequest) returns (AssetInvoice);
+
+    /* litcli: `ln lookuppayment`
+    LookupPayment returns the current state of a single payment along with the
+    decoded asset amounts that the payment's HTLCs carry, so that callers don't
+    need to parse the custom channel data themselves. It is a unary
+    alternative to TrackPayment, useful for payments that have already reached
+    a final state. A NotFound error is returned if the payment exists but does
+    not involve any Taproot Asset.
+    */
+    rpc LookupPayment (LookupPaymentRequest) returns (AssetPayment);
 }
 
 message FundChannelRequest {
@@ -469,6 +490,20 @@ message TrackPaymentRequest {
     // requested payment; the returned stream is then filtered down to only
     // updates that involve assets.
     routerrpc.TrackPaymentRequest request = 1;
+}
+
+message LookupInvoiceRequest {
+    // The standard lnd invoice lookup request. All fields behave the same way
+    // as they do for lnd's invoicesrpc.LookupInvoiceV2 RPC method (see the API
+    // docs at
+    // https://lightning.engineering/api-docs/api/lnd/invoices/lookup-invoice-v2
+    // for more details).
+    invoicesrpc.LookupInvoiceMsg request = 1;
+}
+
+message LookupPaymentRequest {
+    // The hash of the payment to look up.
+    bytes payment_hash = 1;
 }
 
 message AssetPayment {

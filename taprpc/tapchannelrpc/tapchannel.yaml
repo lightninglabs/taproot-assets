@@ -33,3 +33,9 @@ http:
     - selector: tapchannelrpc.TaprootAssetChannels.TrackPayment
       post: "/v1/taproot-assets/channels/payments/track"
       body: "*"
+    - selector: tapchannelrpc.TaprootAssetChannels.LookupInvoice
+      post: "/v1/taproot-assets/channels/invoices/lookup"
+      body: "*"
+    - selector: tapchannelrpc.TaprootAssetChannels.LookupPayment
+      post: "/v1/taproot-assets/channels/payments/lookup"
+      body: "*"

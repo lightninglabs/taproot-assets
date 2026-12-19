@@ -24,12 +24,14 @@ import (
 	"github.com/lightningnetwork/lnd/lntest/port"
 	"github.com/lightningnetwork/lnd/lntest/wait"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-// testCustomChannelsListInvoicesAndPayments asserts that tapd's ListInvoices
-// and ListPayments RPCs return the expected asset-aware view of invoices and
-// payments, filter out records that don't involve any asset, and pass
-// pagination offsets through from lnd.
+// testCustomChannelsListInvoicesAndPayments asserts that tapd's ListInvoices,
+// ListPayments, LookupInvoice and LookupPayment RPCs return the expected
+// asset-aware view of invoices and payments, filter out records that don't
+// involve any asset, and pass pagination offsets through from lnd.
 //
 //nolint:lll
 func testCustomChannelsListInvoicesAndPayments(_ context.Context,
@@ -579,6 +581,51 @@ func testCustomChannelsListInvoicesAndPayments(_ context.Context,
 	require.NotZero(t.t, alicePayments.LastIndexOffset)
 
 	// -----------------------------------------------------------------
+	// LookupInvoice and LookupPayment: the asset invoice and payment can
+	// be fetched by payment hash directly, without knowing the lnd
+	// index, while BTC invoices and payments are reported as not found.
+	// -----------------------------------------------------------------
+	lookedUpInv, err := asTapd(bob).LookupInvoice(
+		ctx, lookupInvoiceByHash(invoiceResp.RHash),
+	)
+	require.NoError(t.t, err)
+	require.Equal(t.t, invoiceResp.RHash, lookedUpInv.Invoice.RHash)
+	require.Equal(t.t, lnrpc.Invoice_SETTLED, lookedUpInv.Invoice.State)
+	require.Len(t.t, lookedUpInv.AssetAmounts, 1)
+	require.Equal(t.t, assetID, lookedUpInv.AssetAmounts[0].AssetId)
+	require.Equal(t.t, sentUnits, lookedUpInv.AssetAmounts[0].Amount)
+	require.Equal(
+		t.t, expectedGroupKey, lookedUpInv.AssetAmounts[0].GroupKey,
+	)
+
+	_, err = asTapd(bob).LookupInvoice(
+		ctx, lookupInvoiceByHash(bobBTCInvoice.RHash),
+	)
+	require.Equal(t.t, codes.NotFound, status.Code(err))
+
+	lookedUpPay, err := asTapd(alice).LookupPayment(
+		ctx, &tchrpc.LookupPaymentRequest{
+			PaymentHash: invoiceResp.RHash,
+		},
+	)
+	require.NoError(t.t, err)
+	require.Equal(t.t, wantHash, lookedUpPay.Payment.PaymentHash)
+	require.Equal(t.t, lnrpc.Payment_SUCCEEDED, lookedUpPay.Payment.Status)
+	require.Len(t.t, lookedUpPay.AssetAmounts, 1)
+	require.Equal(t.t, assetID, lookedUpPay.AssetAmounts[0].AssetId)
+	require.Equal(t.t, sentUnits, lookedUpPay.AssetAmounts[0].Amount)
+	require.Equal(
+		t.t, expectedGroupKey, lookedUpPay.AssetAmounts[0].GroupKey,
+	)
+
+	_, err = asTapd(alice).LookupPayment(
+		ctx, &tchrpc.LookupPaymentRequest{
+			PaymentHash: btcPaymentHash[:],
+		},
+	)
+	require.Equal(t.t, codes.NotFound, status.Code(err))
+
+	// -----------------------------------------------------------------
 	// ListPayments on Bob: he hasn't sent anything, so the result must
 	// be empty.
 	// -----------------------------------------------------------------
@@ -591,6 +638,18 @@ func testCustomChannelsListInvoicesAndPayments(_ context.Context,
 	)
 	require.NoError(t.t, err)
 	require.Empty(t.t, bobPayments.Payments)
+}
+
+// lookupInvoiceByHash returns a LookupInvoice request for the invoice with the
+// given payment hash.
+func lookupInvoiceByHash(hash []byte) *tchrpc.LookupInvoiceRequest {
+	return &tchrpc.LookupInvoiceRequest{
+		Request: &invoicesrpc.LookupInvoiceMsg{
+			InvoiceRef: &invoicesrpc.LookupInvoiceMsg_PaymentHash{
+				PaymentHash: hash,
+			},
+		},
+	}
 }
 
 type assetInvoiceStream interface {
