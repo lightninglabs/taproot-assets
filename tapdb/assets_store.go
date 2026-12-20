@@ -493,11 +493,60 @@ type AssetBalance struct {
 	GroupKey     []byte
 }
 
-// AssetGroupBalance holds abalance query result for a particular asset group
-// or all asset groups tracked by this daemon.
+// AssetGroupBalance holds a balance query result for a particular asset group
+// or all asset groups tracked by this daemon. It includes the genesis info of
+// a representative issuance in the group.
 type AssetGroupBalance struct {
 	GroupKey *btcec.PublicKey
 	Balance  uint64
+
+	// Genesis is the genesis of the group's representative issuance: the
+	// tranche with the lowest group witness ID. It is None if no
+	// representative genesis was found, which shouldn't happen for a
+	// group that has a balance.
+	Genesis fn.Option[asset.Genesis]
+}
+
+// parseGroupBalanceGenesis extracts the representative genesis from a group
+// balance row. The genesis columns come from a defensive LEFT JOIN, so they're
+// NULL if the group has no representative genesis. That can't happen for a
+// group that has a balance, as the balance query only counts assets that have
+// a group witness, but if it does, None is returned instead of a zero genesis.
+func parseGroupBalanceGenesis(
+	row RawAssetGroupBalance) (fn.Option[asset.Genesis], error) {
+
+	if !row.AssetType.Valid {
+		return fn.None[asset.Genesis](), nil
+	}
+
+	var genesisPrevOut wire.OutPoint
+	err := readOutPoint(bytes.NewReader(row.PrevOut), 0, 0, &genesisPrevOut)
+	if err != nil {
+		return fn.None[asset.Genesis](), fmt.Errorf("%w: %w",
+			ErrReadOutpoint, err)
+	}
+
+	var metaHash [asset.MetaHashLen]byte
+	copy(metaHash[:], row.MetaHash)
+
+	genesis := asset.Genesis{
+		FirstPrevOut: genesisPrevOut,
+		Tag:          row.AssetTag.String,
+		MetaHash:     metaHash,
+		OutputIndex:  uint32(row.OutputIndex.Int32),
+		Type:         asset.Type(row.AssetType.Int16),
+	}
+
+	// The asset ID is derived from the other genesis fields, so the stored
+	// one must match.
+	genesisID := genesis.ID()
+	if !bytes.Equal(genesisID[:], row.AssetID) {
+		return fn.None[asset.Genesis](), fmt.Errorf("genesis asset ID "+
+			"mismatch: stored %x, derived %v", row.AssetID,
+			genesisID)
+	}
+
+	return fn.Some(genesis), nil
 }
 
 // cacheableTimestamp is a wrapper around an int32 that can be used as a
@@ -1384,11 +1433,19 @@ func (a *AssetStore) QueryAssetBalancesByGroup(ctx context.Context,
 				}
 			}
 
-			serializedKey := asset.ToSerialized(groupKey)
-			balances[serializedKey] = AssetGroupBalance{
+			assetGroupBalance := AssetGroupBalance{
 				GroupKey: groupKey,
 				Balance:  uint64(groupBalance.Balance),
 			}
+
+			genesis, err := parseGroupBalanceGenesis(groupBalance)
+			if err != nil {
+				return err
+			}
+			assetGroupBalance.Genesis = genesis
+
+			serializedKey := asset.ToSerialized(groupKey)
+			balances[serializedKey] = assetGroupBalance
 		}
 
 		return err
