@@ -31,6 +31,16 @@
   macaroon. Connect with `?method=POST`, encode byte fields as hex, and send
   one JSON message per WebSocket frame.
 
+- [Universe sync no longer stalls on a remote leaf it can't
+  verify](https://github.com/lightninglabs/taproot-assets/pull/2418). A leaf
+  whose predecessor isn't held is skipped instead of failing the whole sync,
+  so delta sync advances past it rather than falling back to a full
+  enumeration sync on every run. A transfer whose issuance predates the delta
+  cursor is retried once its issuance universe is synced. Universe sync also
+  no longer keeps every proof it inserts in memory until the sync completes,
+  which could exhaust the memory of nodes that sync every universe. Fixes
+  [#2417](https://github.com/lightninglabs/taproot-assets/issues/2417).
+
 # New Features
 
 ## Functional Enhancements
