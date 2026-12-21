@@ -807,6 +807,18 @@ type RejectedItem struct {
 	Err error
 }
 
+// SyncRegistrar is a BatchRegistrar that can insert the leaves a syncer
+// fetches from a remote universe leaf by leaf.
+type SyncRegistrar interface {
+	BatchRegistrar
+
+	// UpsertVerifiableProofLeafBatch inserts the items of a batch that
+	// verify and returns the items known not to verify, instead of
+	// failing the batch.
+	UpsertVerifiableProofLeafBatch(ctx context.Context,
+		items []*Item) ([]RejectedItem, error)
+}
+
 const (
 	// DefaultUniverseRPCPort is the default port that the universe RPC is
 	// hosted on.

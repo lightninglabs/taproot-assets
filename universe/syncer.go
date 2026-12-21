@@ -52,7 +52,7 @@ type SimpleSyncCfg struct {
 	// LocalRegistrar is the registrar tied to a local Universe instance.
 	// This is used to insert new proof into the local DB as a result of
 	// the diff operation.
-	LocalRegistrar BatchRegistrar
+	LocalRegistrar SyncRegistrar
 
 	// SyncBatchSize is the number of items to sync in a single batch.
 	SyncBatchSize int
@@ -453,12 +453,9 @@ func (s *SimpleSyncer) syncRoot(ctx context.Context, remoteRoot Root,
 	// divergence lives in local-only entries and sync has no work
 	// to do. Skip the fetch/batch scaffolding entirely to avoid the
 	// no-op registrar call that CollectBatch would issue on the
-	// closed empty channel.
+	// closed empty channel. The local universe doesn't change, so
+	// there's no diff to report either.
 	if len(keysToFetch) == 0 {
-		result <- AssetSyncDiff{
-			OldUniverseRoot: localRoot,
-			NewUniverseRoot: remoteRoot,
-		}
 		return nil
 	}
 
@@ -640,21 +637,26 @@ func (s *SimpleSyncer) syncRoot(ctx context.Context, remoteRoot Root,
 	}
 
 	log.Infof("Universe sync for UniverseRoot(%v) complete, %d "+
-		"new leaves inserted", uniID.String(), len(keysToFetch))
+		"new leaves inserted", uniID.String(), len(newLeafProofs))
 
-	// TODO(roabseef): sanity check local and remote roots match now?
+	// The diff reports the local root the sync attained, which falls
+	// short of the remote root if a leaf was skipped.
+	newRoot, err := s.cfg.LocalDiffEngine.RootNode(ctx, uniID)
+	if err != nil {
+		return fmt.Errorf("unable to fetch local root: %w", err)
+	}
 
 	// To wrap up, we'll collect the set of leaves then convert them into a
 	// final sync diff.
 	result <- AssetSyncDiff{
 		OldUniverseRoot: localRoot,
-		NewUniverseRoot: remoteRoot,
+		NewUniverseRoot: newRoot,
 		NewLeafProofs:   newLeafProofs,
 	}
 
 	log.Infof("Sync for UniverseRoot(%v) complete!", uniID.String())
 	log.Tracef("Sync for UniverseRoot(%v) complete! New "+
-		"universe_root=%v", uniID.String(), spew.Sdump(remoteRoot))
+		"universe_root=%v", uniID.String(), spew.Sdump(newRoot))
 
 	return nil
 }
@@ -695,7 +697,8 @@ func (s *SimpleSyncer) batchStreamNewItems(ctx context.Context,
 				"(%d of %d)", uniID.String(), len(batch),
 				numItems, numTotal)
 
-			err := s.cfg.LocalRegistrar.UpsertProofLeafBatch(
+			reg := s.cfg.LocalRegistrar
+			rejected, err := reg.UpsertVerifiableProofLeafBatch(
 				ctx, batch,
 			)
 			switch {
@@ -714,14 +717,15 @@ func (s *SimpleSyncer) batchStreamNewItems(ctx context.Context,
 					"proofs: %w", err)
 			}
 
-			if len(batch) > 0 {
+			inserted := withoutRejected(batch, rejected)
+			if len(inserted) > 0 {
 				log.Infof("UniverseRoot(%v): Inserted %d new "+
 					"leaves (%d of %d)", uniID.String(),
-					len(batch), numItems, numTotal)
+					len(inserted), numItems, numTotal)
 			}
 
 			newLeaves := fn.Map(
-				batch, func(i *Item) *Leaf {
+				inserted, func(i *Item) *Leaf {
 					return i.Leaf
 				},
 			)
@@ -735,6 +739,30 @@ func (s *SimpleSyncer) batchStreamNewItems(ctx context.Context,
 	}
 
 	return newLeafProofs, nil
+}
+
+// withoutRejected logs the items of a batch the local registrar rejected and
+// returns the rest. A leaf that doesn't verify, for example because the
+// remote doesn't hold its predecessor, is skipped rather than failing the
+// sync: its universe simply doesn't converge until the leaf verifies.
+func withoutRejected(batch []*Item, rejected []RejectedItem) []*Item {
+	if len(rejected) == 0 {
+		return batch
+	}
+
+	isRejected := make(map[*Item]struct{}, len(rejected))
+	for _, r := range rejected {
+		log.Warnf("UniverseRoot(%v): skipping leaf that doesn't "+
+			"verify (leaf_key=%x): %v", r.Item.ID.String(),
+			r.Item.Key.UniverseKey(), r.Err)
+
+		isRejected[r.Item] = struct{}{}
+	}
+
+	return fn.Filter(batch, func(i *Item) bool {
+		_, ok := isRejected[i]
+		return !ok
+	})
 }
 
 // SyncUniverse attempts to synchronize the local universe with the remote

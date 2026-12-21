@@ -15,8 +15,9 @@ import (
 type DeltaSyncResult struct {
 	// NewCursor is the cursor value the caller should persist for the
 	// server. A successful run implies every universe the delta touched
-	// ended the run verified — either directly, or via fallback
-	// enumeration — so the cursor always reflects the final page.
+	// ended the run holding every remote leaf that verifies — either
+	// directly, or via fallback enumeration — so the cursor always
+	// reflects the final page.
 	NewCursor uint64
 
 	// Diffs describes the per-universe changes applied during the run.
@@ -143,6 +144,10 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 		oldLocalRoots = make(map[IdentifierKey]Root)
 		newLeaves     = make(map[IdentifierKey][]*Leaf)
 		retained      = 0
+
+		// sought holds the issuance universes of the transfers
+		// rejected for a predecessor that isn't held.
+		sought = make(map[IdentifierKey]Identifier)
 	)
 
 	for pages := 0; ; pages++ {
@@ -256,12 +261,31 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 		// remote could only have inserted a leaf after the leaves it
 		// depends on, so no re-sorting or proof-type partitioning is
 		// needed here.
-		err = s.insertDeltaItems(ctx, accepted)
+		inserted, rejected, err := s.insertDeltaItems(ctx, accepted)
 		if err != nil {
 			return nil, err
 		}
 
-		for _, item := range accepted {
+		// A transfer rejected for a predecessor that isn't held may
+		// wait for an issuance the delta won't deliver, as it predates
+		// the cursor, for example because the remote only started to
+		// export it later. Its issuance universe is sought by the
+		// fallback enumeration below.
+		for _, r := range rejected {
+			if r.Item.ID.ProofType != ProofTypeTransfer ||
+				!errors.Is(r.Err, ErrNoUniverseProofFound) {
+
+				continue
+			}
+
+			issuanceID := r.Item.ID
+			issuanceID.ProofType = ProofTypeIssuance
+			if syncConfigs.IsSyncInsertEnabled(issuanceID) {
+				sought[issuanceID.Key()] = issuanceID
+			}
+		}
+
+		for _, item := range inserted {
 			idKey := item.ID.Key()
 			newLeaves[idKey] = append(newLeaves[idKey], item.Leaf)
 			retained += len(item.Leaf.RawProof) +
@@ -341,10 +365,51 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 		demoted = append(demoted, remoteRoot)
 	}
 
+	// The issuance universes sought for rejected transfers join the
+	// fallback, which enumerates issuances first, so the transfers can
+	// verify once their issuance is held. A universe the delta touched
+	// is left out: it either converged, so the remote holds nothing more
+	// in it, or it's demoted already.
+	var soughtIDs []Identifier
+	for idKey, id := range sought {
+		if _, ok := touched[idKey]; !ok {
+			soughtIDs = append(soughtIDs, id)
+		}
+	}
+	if len(soughtIDs) > 0 {
+		log.Infof("Delta sync seeking %d issuance universes for "+
+			"rejected transfers", len(soughtIDs))
+
+		soughtRoots, err := fetchRootsForIDs(ctx, soughtIDs, diffEngine)
+		if err != nil {
+			return nil, fmt.Errorf("unable to fetch issuance "+
+				"roots: %w", err)
+		}
+
+		for _, remoteRoot := range soughtRoots {
+			localRoot, err := s.cfg.LocalDiffEngine.RootNode(
+				ctx, remoteRoot.ID,
+			)
+			switch {
+			// This universe is new to us.
+			case errors.Is(err, ErrNoUniverseRoot):
+
+			case err != nil:
+				return nil, fmt.Errorf("unable to fetch local "+
+					"root: %w", err)
+
+			default:
+				oldLocalRoots[remoteRoot.ID.Key()] = localRoot
+			}
+
+			demoted = append(demoted, remoteRoot)
+		}
+	}
+
 	// Fallback: enumeration sync for the demoted universes, issuance
 	// first, bounded by the usual root concurrency. Any failure here
 	// fails the whole run, so a successful return always implies every
-	// touched universe converged.
+	// touched universe converged, but for the leaves that don't verify.
 	if len(demoted) > 0 {
 		log.Infof("Delta sync demoting %d universes to enumeration "+
 			"sync", len(demoted))
@@ -361,7 +426,36 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 			}
 		}
 
-		diffs = append(diffs, fn.Collect(syncDiffs)...)
+		// A demoted universe may have been changed by the delta as
+		// well as by the fallback, so its diff spans the whole run:
+		// from the local root before the delta to the one the run
+		// attained, with the leaves either of them inserted.
+		for _, diff := range fn.Collect(syncDiffs) {
+			idKey := diff.NewUniverseRoot.ID.Key()
+			newLeaves[idKey] = append(
+				newLeaves[idKey], diff.NewLeafProofs...,
+			)
+		}
+		for _, remoteRoot := range demoted {
+			idKey := remoteRoot.ID.Key()
+			if len(newLeaves[idKey]) == 0 {
+				continue
+			}
+
+			localRoot, err := s.cfg.LocalDiffEngine.RootNode(
+				ctx, remoteRoot.ID,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("unable to fetch local "+
+					"root: %w", err)
+			}
+
+			diffs = append(diffs, AssetSyncDiff{
+				OldUniverseRoot: oldLocalRoots[idKey],
+				NewUniverseRoot: localRoot,
+				NewLeafProofs:   newLeaves[idKey],
+			})
+		}
 	}
 
 	result := &DeltaSyncResult{
@@ -397,29 +491,39 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 }
 
 // insertDeltaItems feeds the given items to the local registrar in
-// SyncBatchSize chunks, preserving their order.
+// SyncBatchSize chunks, preserving their order, and returns the items it
+// inserted as well as the items the registrar rejected. A rejected item is
+// skipped, which leaves its universe short of the remote root, so it's
+// demoted to enumeration sync.
 func (s *SimpleSyncer) insertDeltaItems(ctx context.Context,
-	items []*Item) error {
+	items []*Item) ([]*Item, []RejectedItem, error) {
 
 	batchSize := s.cfg.SyncBatchSize
 	if batchSize <= 0 {
 		batchSize = 200
 	}
 
+	var (
+		inserted    = make([]*Item, 0, len(items))
+		allRejected []RejectedItem
+	)
 	for start := 0; start < len(items); start += batchSize {
 		end := start + batchSize
 		if end > len(items) {
 			end = len(items)
 		}
 
-		err := s.cfg.LocalRegistrar.UpsertProofLeafBatch(
-			ctx, items[start:end],
-		)
+		batch := items[start:end]
+		reg := s.cfg.LocalRegistrar
+		rejected, err := reg.UpsertVerifiableProofLeafBatch(ctx, batch)
 		if err != nil {
-			return fmt.Errorf("unable to register proofs: %w",
-				err)
+			return nil, nil, fmt.Errorf("unable to register "+
+				"proofs: %w", err)
 		}
+
+		inserted = append(inserted, withoutRejected(batch, rejected)...)
+		allRejected = append(allRejected, rejected...)
 	}
 
-	return nil
+	return inserted, allRejected, nil
 }

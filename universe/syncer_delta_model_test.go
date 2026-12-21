@@ -1198,6 +1198,15 @@ func (r *modelRegistrar) UpsertProofLeafBatch(ctx context.Context,
 	return r.memUniverseSet.UpsertProofLeafBatch(ctx, items)
 }
 
+// UpsertVerifiableProofLeafBatch inserts the batch like UpsertProofLeafBatch.
+// The model's leaves all verify, so its insert fault fails the batch rather
+// than rejecting any item.
+func (r *modelRegistrar) UpsertVerifiableProofLeafBatch(ctx context.Context,
+	items []*Item) ([]RejectedItem, error) {
+
+	return nil, r.UpsertProofLeafBatch(ctx, items)
+}
+
 // clone returns a copy of the universe set's leaves.
 func (m *memUniverseSet) clone(rt *rapid.T) *memUniverseSet {
 	type entry struct {

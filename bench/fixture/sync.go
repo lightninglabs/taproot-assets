@@ -191,7 +191,7 @@ type directRegistrar struct {
 	metrics    *SyncMetrics
 }
 
-var _ universe.BatchRegistrar = (*directRegistrar)(nil)
+var _ universe.SyncRegistrar = (*directRegistrar)(nil)
 
 func (r *directRegistrar) UpsertProofLeaf(ctx context.Context,
 	id universe.Identifier, key universe.LeafKey,
@@ -211,6 +211,14 @@ func (r *directRegistrar) UpsertProofLeafBatch(ctx context.Context,
 	_, err := r.multiverse.UpsertProofLeafBatch(ctx, items)
 	r.classify(err)
 	return err
+}
+
+// UpsertVerifiableProofLeafBatch inserts the whole batch, as the direct
+// registrar doesn't verify proofs and so rejects none.
+func (r *directRegistrar) UpsertVerifiableProofLeafBatch(ctx context.Context,
+	items []*universe.Item) ([]universe.RejectedItem, error) {
+
+	return nil, r.UpsertProofLeafBatch(ctx, items)
 }
 
 func (r *directRegistrar) Close() error { return nil }

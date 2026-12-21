@@ -3,9 +3,11 @@ package universe
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lightninglabs/taproot-assets/asset"
 	"github.com/lightninglabs/taproot-assets/asset/assetmock"
@@ -317,12 +319,22 @@ func (m *memUniverseSet) UpsertProofLeafBatch(_ context.Context,
 	return nil
 }
 
+// UpsertVerifiableProofLeafBatch inserts a batch of leaves in order. The
+// in-memory universes don't verify proofs, so no item is rejected.
+//
+// NOTE: part of the SyncRegistrar interface.
+func (m *memUniverseSet) UpsertVerifiableProofLeafBatch(ctx context.Context,
+	items []*Item) ([]RejectedItem, error) {
+
+	return nil, m.UpsertProofLeafBatch(ctx, items)
+}
+
 func (m *memUniverseSet) Close() error { return nil }
 
 var (
-	_ DiffEngine     = (*memUniverseSet)(nil)
-	_ DeltaEngine    = (*memUniverseSet)(nil)
-	_ BatchRegistrar = (*memUniverseSet)(nil)
+	_ DiffEngine    = (*memUniverseSet)(nil)
+	_ DeltaEngine   = (*memUniverseSet)(nil)
+	_ SyncRegistrar = (*memUniverseSet)(nil)
 )
 
 // maxSeq returns the current journal high-water mark.
@@ -678,6 +690,339 @@ func TestSyncUniverseDeltaTaintFallback(t *testing.T) {
 	// Both universes converged: the good one via the delta, the bad
 	// one via fallback enumeration.
 	requireConverged(t, local, remote)
+}
+
+// leafRef refers to a leaf of a universe.
+type leafRef struct {
+	id  Identifier
+	key LeafKey
+}
+
+// dependentRegistrar is a local registrar over in-memory universes that
+// rejects a leaf whose predecessor it doesn't hold, the way the archive does.
+type dependentRegistrar struct {
+	*memUniverseSet
+
+	// preds maps a leaf to its predecessor.
+	preds map[UniverseKey]leafRef
+}
+
+// UpsertVerifiableProofLeafBatch inserts the leaves of a batch whose
+// predecessor is held, in order, and returns the rest.
+func (r *dependentRegistrar) UpsertVerifiableProofLeafBatch(
+	ctx context.Context, items []*Item) ([]RejectedItem, error) {
+
+	errNotHeld := fmt.Errorf("%w: predecessor not held",
+		ErrNoUniverseProofFound)
+
+	var rejected []RejectedItem
+	for _, item := range items {
+		pred, ok := r.preds[item.Key.UniverseKey()]
+		if ok {
+			_, err := r.FetchProofLeaf(ctx, pred.id, pred.key)
+			if err != nil {
+				rejected = append(rejected, RejectedItem{
+					Item: item,
+					Err:  errNotHeld,
+				})
+				continue
+			}
+		}
+
+		err := r.insert(item.ID, item.Key, item.Leaf)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return rejected, nil
+}
+
+// TestSyncUniverseDeltaSeeksIssuance tests that a delta sync seeks the
+// issuance universe of a transfer whose predecessor it doesn't hold, if the
+// issuance predates the cursor: the fallback enumerates the issuance universe
+// first, so the transfer verifies.
+func TestSyncUniverseDeltaSeeksIssuance(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	remote := newMemUniverseSet()
+
+	issuanceID := Identifier{ProofType: ProofTypeIssuance}
+	issuanceID.AssetID[0] = 1
+	transferID := issuanceID
+	transferID.ProofType = ProofTypeTransfer
+
+	issuanceKey := randomTestLeafKey(t)
+	require.NoError(t, remote.insert(
+		issuanceID, issuanceKey, randomTestLeaf(t),
+	))
+
+	// The cursor is past the issuance, as if the remote hadn't exported
+	// it until after the local side had synced past it.
+	cursor := remote.maxSeq()
+
+	transferKey := randomTestLeafKey(t)
+	require.NoError(t, remote.insert(
+		transferID, transferKey, randomTestLeaf(t),
+	))
+
+	local := newMemUniverseSet()
+	syncer := NewSimpleSyncer(SimpleSyncCfg{
+		LocalDiffEngine: local,
+		LocalRegistrar: &dependentRegistrar{
+			memUniverseSet: local,
+			preds: map[UniverseKey]leafRef{
+				transferKey.UniverseKey(): {
+					id:  issuanceID,
+					key: issuanceKey,
+				},
+			},
+		},
+		NewRemoteDiffEngine: func(ServerAddr) (DiffEngine, error) {
+			return remote, nil
+		},
+		SyncBatchSize:       2,
+		SyncRootConcurrency: 2,
+	})
+
+	res, err := syncer.SyncUniverseDelta(
+		ctx, ServerAddr{}, cursor, allowAllConfigs(),
+	)
+	require.NoError(t, err)
+	require.Equal(t, remote.maxSeq(), res.NewCursor)
+	requireConverged(t, local, remote)
+	require.Len(t, res.Diffs, 2)
+}
+
+// TestSyncUniverseRemoteBehind tests that a sync with a remote that lacks
+// some of the leaves we hold, and holds none we don't, reports no diff and
+// notifies no subscriber, as nothing changes locally.
+func TestSyncUniverseRemoteBehind(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	remote := newMemUniverseSet()
+	local := newMemUniverseSet()
+
+	id := Identifier{ProofType: ProofTypeIssuance}
+	id.AssetID[0] = 1
+	for i := 0; i < 2; i++ {
+		key, leaf := randomTestLeafKey(t), randomTestLeaf(t)
+		require.NoError(t, remote.insert(id, key, leaf))
+		require.NoError(t, local.insert(id, key, leaf))
+	}
+	require.NoError(t, local.insert(
+		id, randomTestLeafKey(t), randomTestLeaf(t),
+	))
+
+	syncer := newMemSyncer(local, func() DiffEngine {
+		return remote
+	}, 2)
+
+	receiver := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	require.NoError(t, syncer.RegisterSubscriber(receiver, false, false))
+	t.Cleanup(func() {
+		require.NoError(t, syncer.RemoveSubscriber(receiver))
+	})
+
+	diffs, err := syncer.SyncUniverse(
+		ctx, ServerAddr{}, SyncFull, allowAllConfigs(),
+	)
+	require.NoError(t, err)
+	require.Empty(t, diffs)
+
+	select {
+	case event := <-receiver.NewItemCreated.ChanOut():
+		t.Fatalf("unexpected sync event: %v", event)
+
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// errUnverifiable is the reason rejectingRegistrar rejects a leaf.
+var errUnverifiable = errors.New("unable to fetch previous proof")
+
+// rejectingRegistrar is a local registrar over in-memory universes that
+// rejects the given leaves, the way the archive rejects a leaf that doesn't
+// verify because nobody holds its predecessor.
+type rejectingRegistrar struct {
+	*memUniverseSet
+
+	reject map[UniverseKey]struct{}
+}
+
+// UpsertProofLeafBatch inserts a batch of leaves, or fails it if it holds a
+// leaf that doesn't verify.
+func (r *rejectingRegistrar) UpsertProofLeafBatch(ctx context.Context,
+	items []*Item) error {
+
+	for _, item := range items {
+		if _, ok := r.reject[item.Key.UniverseKey()]; ok {
+			return errUnverifiable
+		}
+	}
+
+	return r.memUniverseSet.UpsertProofLeafBatch(ctx, items)
+}
+
+// UpsertVerifiableProofLeafBatch inserts the leaves of a batch that verify
+// and returns the rest.
+func (r *rejectingRegistrar) UpsertVerifiableProofLeafBatch(
+	ctx context.Context, items []*Item) ([]RejectedItem, error) {
+
+	var (
+		rejected []RejectedItem
+		verified []*Item
+	)
+	for _, item := range items {
+		if _, ok := r.reject[item.Key.UniverseKey()]; ok {
+			rejected = append(rejected, RejectedItem{
+				Item: item,
+				Err:  errUnverifiable,
+			})
+			continue
+		}
+
+		verified = append(verified, item)
+	}
+
+	return rejected, r.memUniverseSet.UpsertProofLeafBatch(ctx, verified)
+}
+
+// TestSyncUniverseUnverifiableLeaf tests that a remote leaf that doesn't
+// verify, such as one whose predecessor nobody holds, holds up neither delta
+// nor enumeration sync: every other leaf is inserted, the run succeeds, and
+// the delta cursor advances past the leaf. The sync diffs report every leaf
+// inserted and the local root the sync attained.
+func TestSyncUniverseUnverifiableLeaf(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	remote := newMemUniverseSet()
+
+	goodID := Identifier{ProofType: ProofTypeIssuance}
+	goodID.AssetID[0] = 1
+	badID := Identifier{ProofType: ProofTypeIssuance}
+	badID.AssetID[0] = 2
+
+	var badKeys []LeafKey
+	for i := 0; i < 3; i++ {
+		require.NoError(t, remote.insert(
+			goodID, randomTestLeafKey(t), randomTestLeaf(t),
+		))
+
+		badKey := randomTestLeafKey(t)
+		require.NoError(t, remote.insert(
+			badID, badKey, randomTestLeaf(t),
+		))
+		badKeys = append(badKeys, badKey)
+	}
+
+	// The first leaf of the bad universe doesn't verify.
+	unverifiable := badKeys[0].UniverseKey()
+
+	newLocal := func() (*memUniverseSet, *SimpleSyncer) {
+		local := newMemUniverseSet()
+		syncer := NewSimpleSyncer(SimpleSyncCfg{
+			LocalDiffEngine: local,
+			LocalRegistrar: &rejectingRegistrar{
+				memUniverseSet: local,
+				reject: map[UniverseKey]struct{}{
+					unverifiable: {},
+				},
+			},
+			NewRemoteDiffEngine: func(ServerAddr) (DiffEngine,
+				error) {
+
+				return remote, nil
+			},
+			SyncBatchSize:       2,
+			SyncRootConcurrency: 2,
+		})
+
+		return local, syncer
+	}
+
+	// requireAllButUnverifiable asserts that the local side holds every
+	// remote leaf except the one that doesn't verify.
+	requireAllButUnverifiable := func(t *testing.T,
+		local *memUniverseSet) {
+
+		for _, id := range []Identifier{goodID, badID} {
+			keys, err := remote.UniverseLeafKeys(
+				ctx, UniverseLeafKeysQuery{Id: id},
+			)
+			require.NoError(t, err)
+
+			for _, entry := range keys {
+				_, err := local.FetchProofLeaf(
+					ctx, id, entry.Key,
+				)
+				if entry.Key.UniverseKey() == unverifiable {
+					require.ErrorIs(
+						t, err, ErrNoUniverseProofFound,
+					)
+					continue
+				}
+				require.NoError(t, err)
+			}
+		}
+	}
+
+	// requireDiffs asserts that there's a diff for each universe that
+	// reports the leaves inserted into it and the local root the sync
+	// attained, which is short of the remote root for the bad universe.
+	requireDiffs := func(t *testing.T, local *memUniverseSet,
+		diffs []AssetSyncDiff) {
+
+		require.Len(t, diffs, 2)
+		for _, diff := range diffs {
+			id := diff.NewUniverseRoot.ID
+			localRoot, err := local.RootNode(ctx, id)
+			require.NoError(t, err)
+			require.True(t, mssmt.IsEqualNode(
+				localRoot.Node, diff.NewUniverseRoot.Node,
+			))
+
+			if id.Key() == goodID.Key() {
+				require.Len(t, diff.NewLeafProofs, 3)
+				continue
+			}
+
+			require.Equal(t, badID.Key(), id.Key())
+			require.Len(t, diff.NewLeafProofs, 2)
+
+			remoteRoot, err := remote.RootNode(ctx, id)
+			require.NoError(t, err)
+			require.False(t, mssmt.IsEqualNode(
+				remoteRoot.Node, diff.NewUniverseRoot.Node,
+			))
+		}
+	}
+
+	t.Run("delta", func(t *testing.T) {
+		local, syncer := newLocal()
+
+		res, err := syncer.SyncUniverseDelta(
+			ctx, ServerAddr{}, 0, allowAllConfigs(),
+		)
+		require.NoError(t, err)
+		require.Equal(t, remote.maxSeq(), res.NewCursor)
+		requireAllButUnverifiable(t, local)
+		requireDiffs(t, local, res.Diffs)
+	})
+
+	t.Run("enumeration", func(t *testing.T) {
+		local, syncer := newLocal()
+
+		diffs, err := syncer.SyncUniverse(
+			ctx, ServerAddr{}, SyncFull, allowAllConfigs(),
+		)
+		require.NoError(t, err)
+		requireAllButUnverifiable(t, local)
+		requireDiffs(t, local, diffs)
+	})
 }
 
 // TestSyncSkipsGroupedLeavesUnderAssetID tests that enumeration and delta

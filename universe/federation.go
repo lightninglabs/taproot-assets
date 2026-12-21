@@ -385,8 +385,8 @@ func (f *FederationEnvoy) tryDeltaSync(ctx context.Context,
 		return false, 0, fn.None[uint64](), err
 	}
 
-	// A successful run means every universe the delta touched has been
-	// verified as converged, so the cursor may be persisted.
+	// A successful run means every universe the delta touched holds every
+	// remote leaf that verifies, so the cursor may be persisted.
 	if res.NewCursor != cursor {
 		err := f.cfg.FederationDB.UpsertSyncCursor(
 			ctx, addr, res.NewCursor,

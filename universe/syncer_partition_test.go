@@ -98,6 +98,12 @@ func (noopRegistrar) UpsertProofLeafBatch(_ context.Context,
 	return nil
 }
 
+func (noopRegistrar) UpsertVerifiableProofLeafBatch(_ context.Context,
+	_ []*Item) ([]RejectedItem, error) {
+
+	return nil, nil
+}
+
 func (noopRegistrar) Close() error { return nil }
 
 // TestExecuteSync_IssuanceBeforeTransfer is the direct regression for
