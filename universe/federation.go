@@ -305,8 +305,10 @@ func (f *FederationEnvoy) syncServerState(ctx context.Context,
 	}
 
 	// Attempt to sync with the remote Universe server, if this errors then
-	// we'll bail out early as something wrong happened.
-	diff, err := f.cfg.UniverseSyncer.SyncUniverse(
+	// we'll bail out early as something wrong happened. Only the number of
+	// universes the sync changed is logged, so the sync doesn't keep the
+	// leaves it inserts.
+	numDiffs, err := f.cfg.UniverseSyncer.SyncUniverseCount(
 		ctx, addr, SyncFull, syncConfigs,
 	)
 	if err != nil {
@@ -326,11 +328,11 @@ func (f *FederationEnvoy) syncServerState(ctx context.Context,
 		return fmt.Errorf("unable to reset sync cursor: %w", err)
 	}
 
-	if len(diff) == 0 {
+	if numDiffs == 0 {
 		return nil
 	}
 
-	f.logSyncEvent(addr, len(diff))
+	f.logSyncEvent(addr, numDiffs)
 
 	return nil
 }

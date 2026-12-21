@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/lightninglabs/taproot-assets/fn"
@@ -349,19 +350,26 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 		log.Infof("Delta sync demoting %d universes to enumeration "+
 			"sync", len(demoted))
 
-		syncDiffs := make(chan AssetSyncDiff, len(demoted))
+		var diffsMtx sync.Mutex
+		addDiff := func(diff AssetSyncDiff) error {
+			diffsMtx.Lock()
+			defer diffsMtx.Unlock()
+
+			diffs = append(diffs, diff)
+
+			return nil
+		}
+
 		sorted := partitionByProofType(demoted)
 		for _, roots := range [][]Root{
 			sorted.Issuance, sorted.Transfer, sorted.Other,
 		} {
-			err := s.syncRoots(ctx, roots, diffEngine, syncDiffs)
+			err := s.syncRoots(ctx, roots, diffEngine, addDiff)
 			if err != nil {
 				return nil, fmt.Errorf("delta fallback "+
 					"sync failed: %w", err)
 			}
 		}
-
-		diffs = append(diffs, fn.Collect(syncDiffs)...)
 	}
 
 	result := &DeltaSyncResult{
