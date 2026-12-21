@@ -924,6 +924,12 @@ func TestUpsertVerifiableProofLeafBatch(t *testing.T) {
 	}
 	require.Equal(t, items[2:], mv.upserted)
 
+	// The decoded proofs aren't kept alive by the leaves once the batch
+	// is done.
+	for _, item := range items {
+		require.Nil(t, item.Leaf.decodedProof)
+	}
+
 	// The whole-batch insert fails on the same batch.
 	err = newMockVerifierArchive(&mockMultiverse{}, chainLookup).
 		UpsertProofLeafBatch(ctx, newItems())

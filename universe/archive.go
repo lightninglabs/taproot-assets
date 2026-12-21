@@ -612,6 +612,15 @@ func (a *Archive) upsertProofLeafBatch(ctx context.Context, items []*Item,
 	log.InfoS(ctx, "Verifying new proofs for insertion into Universe",
 		"count", len(items))
 
+	// The decoded proofs are only needed to verify and store the batch,
+	// so they're released once it's done instead of being kept alive by
+	// whoever holds on to the leaves.
+	defer func() {
+		for _, item := range items {
+			item.Leaf.decodedProof = nil
+		}
+	}()
+
 	var rejected []RejectedItem
 
 	// reject records an item that doesn't verify. If the batch is only
