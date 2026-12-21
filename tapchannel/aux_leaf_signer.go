@@ -34,13 +34,28 @@ import (
 // shutdownErr is used in multiple spots when exiting the sig batch processor.
 var shutdownErr = fmt.Errorf("tapd is shutting down")
 
-// secondLevelSigHashType is the sighash type all second-level HTLC signatures
-// must use. lnd generates and sweeps second-level HTLC transactions with this
+// secondLevelSigHashType is the sighash type the second-level HTLC signatures
+// of a commitment must use, unless the commitment was built with deterministic
+// HTLCs. lnd generates and sweeps second-level HTLC transactions with this
 // type. The sweep path re-encodes the peer's sig by appending its stored
-// sighash byte, so any other value (notably SIGHASH_DEFAULT, 0x00) would
-// produce an invalid witness element at force close.
+// sighash byte, so any other value would produce an invalid witness element at
+// force close.
 const secondLevelSigHashType = txscript.SigHashSingle |
 	txscript.SigHashAnyOneCanPay
+
+// expectedSecondLevelSigHashType returns the sighash type the second-level
+// HTLC signatures of a commitment must use. With deterministic HTLCs the
+// second-level transactions are signed with SIGHASH_DEFAULT, in every other
+// case with secondLevelSigHashType. The peer does not get to pick: a signature
+// with the other type would not fit the transaction lnd builds for the mode
+// of the commitment.
+func expectedSecondLevelSigHashType(sigHashDefault bool) txscript.SigHashType {
+	if sigHashDefault {
+		return txscript.SigHashDefault
+	}
+
+	return secondLevelSigHashType
+}
 
 // VirtualPacketSigner is an interface that can be used to sign virtual packets.
 type VirtualPacketSigner interface {
@@ -406,10 +421,13 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 	// remote party.
 	whoseCommit := baseJob.WhoseCommit
 
+	sigHashDefault := sigHashDefaultFromCommitBlob(baseJob.CommitBlob)
+	expectedSigHashType := expectedSecondLevelSigHashType(sigHashDefault)
+
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
 		chainParams, chanState, whoseCommit, commitTx, baseJob.KeyRing,
 		htlcOutputs, baseJob, htlcTimeout, baseJob.HTLC.HtlcIndex,
-		sigHashDefaultFromCommitBlob(baseJob.CommitBlob),
+		sigHashDefault,
 	)
 	if err != nil {
 		return fmt.Errorf("error generating second level packets: %w",
@@ -477,10 +495,11 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 		const virtualInputIdx = 0
 
 		sigHashType := txscript.SigHashType(sig.SigHashType.Val)
-		if sigHashType != secondLevelSigHashType {
+		if sigHashType != expectedSigHashType {
 			return fmt.Errorf("unexpected sighash type %v for "+
-				"second level sig for asset ID %v", sigHashType,
-				vIn.PrevID.ID)
+				"second level sig for asset ID %v, expected %v",
+				sigHashType, vIn.PrevID.ID,
+				expectedSigHashType)
 		}
 
 		err = validator.validateSchnorrSig(

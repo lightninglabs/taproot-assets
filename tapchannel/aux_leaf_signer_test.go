@@ -815,3 +815,61 @@ func TestSecondLevelPacketsLockTime(t *testing.T) {
 		}
 	}
 }
+
+// TestSecondLevelSigHashTypeFollowsMode asserts that the sighash type a peer
+// may use for its second-level signatures follows the mode of the commitment.
+// For a commitment built with deterministic HTLCs the second-level
+// transactions are signed with SIGHASH_DEFAULT, so that is the only type
+// accepted, and the channel-standard SIGHASH_SINGLE|SIGHASH_ANYONECANPAY that
+// every other commitment requires is rejected, although the signature itself
+// is valid.
+func TestSecondLevelSigHashTypeFollowsMode(t *testing.T) {
+	t.Parallel()
+
+	for _, incoming := range []bool{false, true} {
+		s := newSighashTestSetup(t, incoming, 1)
+
+		// Mark the commitment as built with deterministic HTLCs.
+		var com cmsg.Commitment
+		require.NoError(t, com.Decode(bytes.NewReader(s.commitBlob)))
+		com.SigHashDefault = tlv.NewPrimitiveRecord[tlv.TlvType6](true)
+		s.commitBlob = com.Bytes()
+
+		// The second-level packets of such a commitment account for
+		// the CPFP anchor of the second-level transaction.
+		var htlcTimeout fn.Option[uint32]
+		if !incoming {
+			htlcTimeout = fn.Some(s.timeout)
+		}
+		vPackets, err := htlcSecondLevelPacketsFromCommit(
+			testChainParams, chanState, lntypes.Local, s.commitTx,
+			s.keyRing, s.htlcOutputs, s.baseJob(), htlcTimeout,
+			s.htlcIndex, true,
+		)
+		require.NoError(t, err)
+		require.Len(t, vPackets, 1)
+
+		defaultJob := s.verifyJob(s.assetSig(
+			t, vPackets[0], txscript.SigHashDefault,
+			s.remoteHtlcPriv,
+		))
+		err = VerifySecondLevelSigs(
+			testChainParams, chanState, s.commitTx,
+			[]lnwallet.AuxVerifyJob{defaultJob},
+		)
+		require.NoError(t, err, "incoming=%v", incoming)
+
+		legacyJob := s.verifyJob(s.assetSig(
+			t, vPackets[0], secondLevelSigHashType,
+			s.remoteHtlcPriv,
+		))
+		err = VerifySecondLevelSigs(
+			testChainParams, chanState, s.commitTx,
+			[]lnwallet.AuxVerifyJob{legacyJob},
+		)
+		require.ErrorContains(
+			t, err, "unexpected sighash type", "incoming=%v",
+			incoming,
+		)
+	}
+}
