@@ -110,7 +110,8 @@ func TestBtcHtlcForceCloseRestore(t *testing.T) {
 		// Alice runs the pinned pre-fix binary, Bob runs the
 		// current build.
 		alice := net.NewNodeWithBinary(
-			"Alice", oldBinary, lndArgs, tapdArgs,
+			"Alice", oldBinary, oldReleaseLndArgs(lndArgs),
+			tapdArgs,
 		)
 		bob := net.NewNode("Bob", lndArgs, tapdArgs)
 
