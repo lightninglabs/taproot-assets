@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/lightninglabs/taproot-assets/fn"
@@ -414,12 +415,24 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 		log.Infof("Delta sync demoting %d universes to enumeration "+
 			"sync", len(demoted))
 
-		syncDiffs := make(chan AssetSyncDiff, len(demoted))
+		var (
+			fallbackMtx   sync.Mutex
+			fallbackDiffs []AssetSyncDiff
+		)
+		addDiff := func(diff AssetSyncDiff) error {
+			fallbackMtx.Lock()
+			defer fallbackMtx.Unlock()
+
+			fallbackDiffs = append(fallbackDiffs, diff)
+
+			return nil
+		}
+
 		sorted := partitionByProofType(demoted)
 		for _, roots := range [][]Root{
 			sorted.Issuance, sorted.Transfer, sorted.Other,
 		} {
-			err := s.syncRoots(ctx, roots, diffEngine, syncDiffs)
+			err := s.syncRoots(ctx, roots, diffEngine, addDiff)
 			if err != nil {
 				return nil, fmt.Errorf("delta fallback "+
 					"sync failed: %w", err)
@@ -430,7 +443,7 @@ func (s *SimpleSyncer) SyncUniverseDelta(ctx context.Context,
 		// well as by the fallback, so its diff spans the whole run:
 		// from the local root before the delta to the one the run
 		// attained, with the leaves either of them inserted.
-		for _, diff := range fn.Collect(syncDiffs) {
+		for _, diff := range fallbackDiffs {
 			idKey := diff.NewUniverseRoot.ID.Key()
 			newLeaves[idKey] = append(
 				newLeaves[idKey], diff.NewLeafProofs...,

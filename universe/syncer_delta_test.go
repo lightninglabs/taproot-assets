@@ -832,6 +832,12 @@ func TestSyncUniverseRemoteBehind(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, diffs)
 
+	numDiffs, err := syncer.SyncUniverseCount(
+		ctx, ServerAddr{}, SyncFull, allowAllConfigs(),
+	)
+	require.NoError(t, err)
+	require.Zero(t, numDiffs)
+
 	select {
 	case event := <-receiver.NewItemCreated.ChanOut():
 		t.Fatalf("unexpected sync event: %v", event)
@@ -1023,6 +1029,59 @@ func TestSyncUniverseUnverifiableLeaf(t *testing.T) {
 		requireAllButUnverifiable(t, local)
 		requireDiffs(t, local, diffs)
 	})
+}
+
+// TestSyncUniverseCount tests that a sync that only counts the universes it
+// changes still syncs every universe and notifies subscribers of each one.
+func TestSyncUniverseCount(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	remote := newMemUniverseSet()
+
+	const numUniverses, numLeaves = 2, 3
+	for i := 0; i < numUniverses; i++ {
+		id := Identifier{ProofType: ProofTypeIssuance}
+		id.AssetID[0] = byte(i + 1)
+
+		for j := 0; j < numLeaves; j++ {
+			require.NoError(t, remote.insert(
+				id, randomTestLeafKey(t), randomTestLeaf(t),
+			))
+		}
+	}
+
+	local := newMemUniverseSet()
+	syncer := newMemSyncer(local, func() DiffEngine {
+		return remote
+	}, 2)
+
+	receiver := fn.NewEventReceiver[fn.Event](fn.DefaultQueueSize)
+	require.NoError(t, syncer.RegisterSubscriber(receiver, false, false))
+	t.Cleanup(func() {
+		require.NoError(t, syncer.RemoveSubscriber(receiver))
+	})
+
+	numDiffs, err := syncer.SyncUniverseCount(
+		ctx, ServerAddr{}, SyncFull, allowAllConfigs(),
+	)
+	require.NoError(t, err)
+	require.Equal(t, numUniverses, numDiffs)
+	requireConverged(t, local, remote)
+
+	for i := 0; i < numUniverses; i++ {
+		select {
+		case event := <-receiver.NewItemCreated.ChanOut():
+			diffEvent, ok := event.(*SyncDiffEvent)
+			require.True(t, ok)
+			require.Len(
+				t, diffEvent.SyncDiff.NewLeafProofs, numLeaves,
+			)
+
+		case <-time.After(time.Second):
+			t.Fatalf("missing sync diff event %d", i)
+		}
+	}
 }
 
 // TestSyncSkipsGroupedLeavesUnderAssetID tests that enumeration and delta

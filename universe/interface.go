@@ -986,6 +986,14 @@ type Syncer interface {
 	SyncUniverse(ctx context.Context, host ServerAddr,
 		syncType SyncType, syncConfigs SyncConfigs,
 		idsToSync ...Identifier) ([]AssetSyncDiff, error)
+
+	// SyncUniverseCount is SyncUniverse for callers that only need to
+	// know how many universes the sync changed. It doesn't keep the sync
+	// diffs, so the memory a sync holds doesn't grow with the leaves it
+	// inserts.
+	SyncUniverseCount(ctx context.Context, host ServerAddr,
+		syncType SyncType, syncConfigs SyncConfigs,
+		idsToSync ...Identifier) (int, error)
 }
 
 // DeltaSyncer is implemented by syncers that can additionally perform
