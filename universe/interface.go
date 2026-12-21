@@ -797,6 +797,16 @@ type BatchRegistrar interface {
 	UpsertProofLeafBatch(ctx context.Context, items []*Item) error
 }
 
+// RejectedItem is an item of a batch that wasn't inserted because it doesn't
+// verify.
+type RejectedItem struct {
+	// Item is the rejected item.
+	Item *Item
+
+	// Err is the reason the item doesn't verify.
+	Err error
+}
+
 const (
 	// DefaultUniverseRPCPort is the default port that the universe RPC is
 	// hosted on.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
@@ -533,12 +534,100 @@ func extractBatchDeps(batch []*Item) map[batchProofKey]*Leaf {
 
 // UpsertProofLeafBatch inserts a batch of proof leaves within the target
 // universe tree. Leaves that we already hold are upserted as well, but they
-// don't count towards the new proof events we log for the universe stats.
+// don't count towards the new proof events we log for the universe stats. An
+// item that doesn't verify fails the batch.
 func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 	items []*Item) error {
 
+	_, err := a.upsertProofLeafBatch(ctx, items, false)
+
+	return err
+}
+
+// UpsertVerifiableProofLeafBatch inserts the items of a batch that verify,
+// like UpsertProofLeafBatch, but returns the items known not to verify
+// instead of failing the batch: malformed items, and items whose predecessor
+// isn't held. An item whose predecessor in the batch is rejected is verified
+// without it, so it's only inserted if its predecessor is already held. Any
+// other verification error may be a failure to verify rather than a defect of
+// the item, so it still fails the batch.
+func (a *Archive) UpsertVerifiableProofLeafBatch(ctx context.Context,
+	items []*Item) ([]RejectedItem, error) {
+
+	return a.upsertProofLeafBatch(ctx, items, true)
+}
+
+// prepareBatchItem canonicalizes the universe ID and leaf key of a batch item,
+// decodes its proof and reports whether it's a group anchor.
+func prepareBatchItem(item *Item) (bool, error) {
+	// If unspecified, set universe ID proof type based on leaf proof type.
+	if item.ID.ProofType == ProofTypeUnspecified {
+		var err error
+		item.ID.ProofType, err = NewProofTypeFromAsset(item.Leaf.Asset)
+		if err != nil {
+			return false, err
+		}
+	}
+
+	// Ensure that the target universe ID proof type corresponds to the
+	// leaf proof type.
+	err := ValidateProofUniverseType(item.Leaf.Asset, item.ID)
+	if err != nil {
+		return false, err
+	}
+
+	// A grouped asset's leaves are held by its group universe. A universe
+	// leaf is keyed by its asset ID as well as its outpoint and script key.
+	item.ID = CanonicalUniID(item.ID, item.Leaf.Asset)
+	item.Key = NewAssetLeafKey(item.Key, item.Leaf.Asset.ID())
+
+	// At this point, we'll need to decode the proof so we can partition
+	// the batch. The result is memoized on the leaf, so verification and
+	// the database layer can reuse it without decoding the raw proof
+	// again.
+	assetProof, err := item.Leaf.DecodedProof()
+	if err != nil {
+		return false, fmt.Errorf("unable to decode proof: %w", err)
+	}
+
+	// An asset without a script key can't be keyed or verified, so we
+	// refuse it before we look up its predecessor.
+	if item.Leaf.Asset.ScriptKey.PubKey == nil {
+		return false, fmt.Errorf("proof asset has no script key")
+	}
+
+	// Any group anchor issuance proof must have a group key reveal
+	// attached, so that can be used to partition anchor assets and
+	// non-anchor assets.
+	return assetProof.GroupKeyReveal != nil, nil
+}
+
+// upsertProofLeafBatch verifies and inserts a batch of proof leaves. If
+// partial is set, the items that don't verify are returned and the rest of
+// the batch is inserted. Otherwise the first item that doesn't verify fails
+// the batch.
+func (a *Archive) upsertProofLeafBatch(ctx context.Context, items []*Item,
+	partial bool) ([]RejectedItem, error) {
+
 	log.InfoS(ctx, "Verifying new proofs for insertion into Universe",
 		"count", len(items))
+
+	var rejected []RejectedItem
+
+	// reject records an item that doesn't verify. If the batch is only
+	// inserted whole, the item's error fails it instead.
+	reject := func(item *Item, err error) error {
+		if !partial {
+			return err
+		}
+
+		rejected = append(rejected, RejectedItem{
+			Item: item,
+			Err:  err,
+		})
+
+		return nil
+	}
 
 	// Issuance proofs that also create an asset group (a.k.a. group
 	// anchors) must be verified and stored before any issuance proofs that
@@ -546,76 +635,39 @@ func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 	// proper verification of re-issuances, which may be in this batch.
 	var anchorItems []*Item
 	nonAnchorItems := make([]*Item, 0, len(items))
-	for ind := range items {
-		item := items[ind]
-
-		// If unspecified, set universe ID proof type based on leaf
-		// proof type.
-		if item.ID.ProofType == ProofTypeUnspecified {
-			var err error
-			item.ID.ProofType, err = NewProofTypeFromAsset(
-				item.Leaf.Asset,
-			)
-			if err != nil {
-				return err
+	for _, item := range items {
+		isAnchor, err := prepareBatchItem(item)
+		if err != nil {
+			if err := reject(item, err); err != nil {
+				return nil, err
 			}
+
+			continue
 		}
 
-		// Ensure that the target universe ID proof type corresponds to
-		// the leaf proof type.
-		err := ValidateProofUniverseType(item.Leaf.Asset, item.ID)
-		if err != nil {
-			return err
-		}
-
-		// A grouped asset's leaves are held by its group universe. A
-		// universe leaf is keyed by its asset ID as well as its
-		// outpoint and script key.
-		item.ID = CanonicalUniID(item.ID, item.Leaf.Asset)
-		item.Key = NewAssetLeafKey(item.Key, item.Leaf.Asset.ID())
-
-		// At this point, we'll need to decode the proof so we can
-		// partition it below. The result is memoized on the leaf, so
-		// verification and the database layer can reuse it without
-		// decoding the raw proof again.
-		assetProof, err := item.Leaf.DecodedProof()
-		if err != nil {
-			return fmt.Errorf("unable to decode proof: %w", err)
-		}
-
-		// An asset without a script key can't be keyed or verified,
-		// so we refuse it before we look up its predecessor.
-		if item.Leaf.Asset.ScriptKey.PubKey == nil {
-			return fmt.Errorf("proof asset has no script key")
-		}
-
-		// Any group anchor issuance proof must have a group key reveal
-		// attached, so that can be used to partition anchor assets and
-		// non-anchor assets.
-		switch {
-		case assetProof.GroupKeyReveal != nil:
+		if isAnchor {
 			anchorItems = append(anchorItems, item)
-		default:
+		} else {
 			nonAnchorItems = append(nonAnchorItems, item)
 		}
 	}
 
-	batchDeps := extractBatchDeps(items)
+	// verifyItems verifies each item, taking its predecessor from the
+	// given batch items if it's among them, and returns the error of each
+	// item that doesn't verify by its index.
+	verifyItems := func(batchItems []*Item,
+		batchDeps map[batchProofKey]*Leaf) (map[int]error, error) {
 
-	verifyBatch := func(batchItems []*Item) error {
-		err := fn.ParSlice(
+		return fn.ParSliceErrCollect(
 			ctx, batchItems, func(ctx context.Context,
 				i *Item) error {
 
-				prevAsset, err :=
-					a.getPrevAssetSnapshot(
-						ctx, i.ID, i.Leaf.Asset,
-						batchDeps,
-					)
+				prevAsset, err := a.getPrevAssetSnapshot(
+					ctx, i.ID, i.Leaf.Asset, batchDeps,
+				)
 				if err != nil {
-					return fmt.Errorf(
-						"fetch previous asset: %w", err,
-					)
+					return fmt.Errorf("fetch previous "+
+						"asset: %w", err)
 				}
 
 				// The decode was memoized when the items were
@@ -639,17 +691,81 @@ func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 				return nil
 			},
 		)
-		if err != nil {
-			return fmt.Errorf("unable to batch verify issuance "+
-				"proofs: %w", err)
-		}
-
-		return nil
 	}
 
-	err := verifyBatch(anchorItems)
+	// verifyBatch returns the given items that verify, with otherItems the
+	// rest of the batch still to be inserted. Once an item is rejected,
+	// the remaining items are verified again without it, so that no item
+	// is inserted on the strength of a predecessor that isn't.
+	verifyBatch := func(batchItems, otherItems []*Item) ([]*Item, error) {
+		for len(batchItems) > 0 {
+			batchDeps := extractBatchDeps(
+				append(slices.Clone(otherItems), batchItems...),
+			)
+			verifyErrs, err := verifyItems(batchItems, batchDeps)
+			if err != nil {
+				return nil, fmt.Errorf("unable to batch "+
+					"verify issuance proofs: %w", err)
+			}
+			if len(verifyErrs) == 0 {
+				break
+			}
+
+			// Only a predecessor that isn't held is known to be a
+			// defect of the item itself, so only such an item is
+			// rejected. Any other error may as well be a failure
+			// to verify the item, such as an unavailable database
+			// or chain backend, so it fails the batch to be
+			// retried. It's only acted on once a pass rejects
+			// nothing, though: until then, it may stem from a
+			// predecessor in the batch that's about to be
+			// rejected.
+			var (
+				remaining  = make([]*Item, 0, len(batchItems))
+				numRejects int
+				failErr    error
+			)
+			for idx, item := range batchItems {
+				verifyErr, ok := verifyErrs[idx]
+				if !ok {
+					remaining = append(remaining, item)
+					continue
+				}
+
+				verifyErr = fmt.Errorf("unable to batch "+
+					"verify issuance proofs: %w", verifyErr)
+
+				if !errors.Is(
+					verifyErr, ErrNoUniverseProofFound,
+				) {
+
+					if failErr == nil {
+						failErr = verifyErr
+					}
+					remaining = append(remaining, item)
+
+					continue
+				}
+
+				err := reject(item, verifyErr)
+				if err != nil {
+					return nil, err
+				}
+				numRejects++
+			}
+			if numRejects == 0 {
+				return nil, failErr
+			}
+
+			batchItems = remaining
+		}
+
+		return batchItems, nil
+	}
+
+	anchorItems, err := verifyBatch(anchorItems, nonAnchorItems)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// A pending error from either upsert means its leaves are durably
@@ -670,13 +786,13 @@ func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 			"batch (count=%d): %w", len(anchorItems), err)
 
 	case err != nil:
-		return fmt.Errorf("upsert group anchor proof leaf batch "+
+		return nil, fmt.Errorf("upsert group anchor proof leaf batch "+
 			"(count=%d): %w", len(anchorItems), err)
 	}
 
-	err = verifyBatch(nonAnchorItems)
+	nonAnchorItems, err = verifyBatch(nonAnchorItems, anchorItems)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	log.InfoS(ctx, "Inserting verified proofs into Universe",
@@ -690,7 +806,7 @@ func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 			"(count=%d): %w", len(nonAnchorItems), err)
 
 	case err != nil:
-		return fmt.Errorf("upsert proof leaf batch (count=%d): %w",
+		return nil, fmt.Errorf("upsert proof leaf batch (count=%d): %w",
 			len(nonAnchorItems), err)
 	}
 
@@ -703,7 +819,7 @@ func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 	// inflate the total proof count reported by the universe stats.
 	numNew := len(newAnchorItems) + len(newNonAnchorItems)
 	if numNew == 0 {
-		return upsertErr
+		return rejected, upsertErr
 	}
 
 	newItems := make([]*Item, 0, numNew)
@@ -725,7 +841,7 @@ func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 		}
 	}()
 
-	return upsertErr
+	return rejected, upsertErr
 }
 
 // UniverseKey represents the key used to locate an item within a universe.
@@ -828,14 +944,26 @@ func (a *Archive) getPrevAssetSnapshot(ctx context.Context,
 			ctx, uniID, prevLeafKey,
 		)
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrNoUniverseProofFound):
 		return nil, fmt.Errorf("unable to fetch previous "+
-			"proof: %v, id=%v, leaf_key=%v, new_script_key=%x", err,
+			"proof: %w, id=%v, leaf_key=%v, new_script_key=%x", err,
 			spew.Sdump(uniID), spew.Sdump(prevLeafKey),
+			newAsset.ScriptKey.PubKey.SerializeCompressed())
+
+	// Any other error is a failure of the lookup rather than an answer to
+	// it, so it isn't wrapped: a failed multiverse repair, for one,
+	// carries ErrMultiversePending, which callers of the archive take to
+	// mean that a write of theirs committed.
+	case err != nil:
+		return nil, fmt.Errorf("unable to fetch previous "+
+			"proof: %s, id=%v, leaf_key=%v, new_script_key=%x",
+			err.Error(), spew.Sdump(uniID), spew.Sdump(prevLeafKey),
 			newAsset.ScriptKey.PubKey.SerializeCompressed())
 	}
 	if len(prevProofs) == 0 {
-		return nil, fmt.Errorf("no previous proof returned")
+		return nil, fmt.Errorf("%w: no previous proof returned",
+			ErrNoUniverseProofFound)
 	}
 
 	prevLeaf := prevProofs[0].Leaf

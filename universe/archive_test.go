@@ -3,6 +3,7 @@ package universe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand"
 	"sync"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/blockchain"
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/v2"
 	"github.com/btcsuite/btcd/chaincfg/v2"
 	"github.com/btcsuite/btcd/chainhash/v2"
@@ -37,6 +39,12 @@ type mockMultiverse struct {
 	// path, and upsertProof the receipt it hands back.
 	leafInserted bool
 	upsertProof  *Proof
+
+	// upserted is every item UpsertProofLeafBatch was asked to insert.
+	upserted []*Item
+
+	// fetchErr is the error FetchProofLeaf fails with.
+	fetchErr error
 }
 
 func (m *mockMultiverse) UniverseRootNode(_ context.Context,
@@ -66,6 +74,8 @@ func (m *mockMultiverse) UpsertProofLeaf(context.Context,
 func (m *mockMultiverse) UpsertProofLeafBatch(_ context.Context,
 	items []*Item) ([]*Item, error) {
 
+	m.upserted = append(m.upserted, items...)
+
 	if m.newItems == nil {
 		return items, nil
 	}
@@ -82,7 +92,7 @@ func (m *mockMultiverse) UpsertProofLeafBatch(_ context.Context,
 func (m *mockMultiverse) FetchProofLeaf(context.Context,
 	Identifier, LeafKey) ([]*Proof, error) {
 
-	return nil, nil
+	return nil, m.fetchErr
 }
 
 func (m *mockMultiverse) DeleteUniverse(context.Context,
@@ -744,16 +754,14 @@ func TestBatchPreviousProofContext(t *testing.T) {
 	require.EqualValues(t, prevBlockHeight, prevSnapshot.AnchorBlockHeight)
 }
 
-// TestUpsertProofLeafBatchRelativeLockTime verifies that two uncommitted
-// transfer proofs in one batch can validate a relative lock without a local
-// asset-store height for the first transfer.
-func TestUpsertProofLeafBatchRelativeLockTime(t *testing.T) {
-	t.Parallel()
-
-	const relativeLockTime = 144
+// newTestAnchor returns a function that confirms each transaction it's given
+// in a block of its own, on a chain of blocks 200 apart, and returns that
+// block and its height.
+func newTestAnchor() func(tx *wire.MsgTx) (*wire.MsgBlock, uint32) {
 	nextHeight := uint32(1_000)
 	var prevBlockHash chainhash.Hash
-	anchor := func(tx *wire.MsgTx) (*wire.MsgBlock, uint32) {
+
+	return func(tx *wire.MsgTx) (*wire.MsgBlock, uint32) {
 		txs := []*wire.MsgTx{tx}
 		merkleTree := blockchain.BuildMerkleTreeStore(
 			[]*btcutil.Tx{btcutil.NewTx(tx)}, false,
@@ -772,6 +780,69 @@ func TestUpsertProofLeafBatchRelativeLockTime(t *testing.T) {
 		prevBlockHash = header.BlockHash()
 		return block, height
 	}
+}
+
+// proofFileItem returns the batch item of the proof at the given index of a
+// proof file of a grouped asset.
+func proofFileItem(t *testing.T, proofFile *proof.File, index uint32,
+	proofType ProofType) *Item {
+
+	t.Helper()
+
+	assetProof, err := proofFile.ProofAt(index)
+	require.NoError(t, err)
+	rawProof, err := assetProof.Bytes()
+	require.NoError(t, err)
+
+	scriptKey := asset.NewScriptKey(assetProof.Asset.ScriptKey.PubKey)
+	groupKey := &assetProof.Asset.GroupKey.GroupPubKey
+	return &Item{
+		ID: Identifier{
+			GroupKey:  groupKey,
+			ProofType: proofType,
+		},
+		Key: BaseLeafKey{
+			OutPoint:  assetProof.OutPoint(),
+			ScriptKey: &scriptKey,
+		},
+		Leaf: &Leaf{
+			GenesisWithGroup: GenesisWithGroup{
+				Genesis:  assetProof.Asset.Genesis,
+				GroupKey: assetProof.Asset.GroupKey,
+			},
+			RawProof: rawProof,
+			Asset:    &assetProof.Asset,
+			Amt:      assetProof.Asset.Amount,
+		},
+	}
+}
+
+// newMockVerifierArchive returns an archive over the given multiverse that
+// verifies proofs with the mock verifiers.
+func newMockVerifierArchive(mv *mockMultiverse,
+	chainLookup proof.ChainLookupGenerator) *Archive {
+
+	return NewArchive(ArchiveConfig{
+		NewBaseTree: func(Identifier) StorageBackend {
+			return &mockStorageBackend{}
+		},
+		Multiverse:           mv,
+		UniverseStats:        &mockTelemetry{},
+		HeaderVerifier:       proof.MockHeaderVerifier,
+		MerkleVerifier:       proof.MockMerkleVerifier,
+		GroupVerifier:        proof.MockGroupVerifier,
+		ChainLookupGenerator: chainLookup,
+	})
+}
+
+// TestUpsertProofLeafBatchRelativeLockTime verifies that two uncommitted
+// transfer proofs in one batch can validate a relative lock without a local
+// asset-store height for the first transfer.
+func TestUpsertProofLeafBatchRelativeLockTime(t *testing.T) {
+	t.Parallel()
+
+	const relativeLockTime = 144
+	anchor := newTestAnchor()
 
 	genesisProof, issuerPrivKey := proof.RandAnchoredGenesisProof(
 		t, anchor,
@@ -786,61 +857,122 @@ func TestUpsertProofLeafBatchRelativeLockTime(t *testing.T) {
 		t, proofFile, holderPrivKey, relativeLockTime, anchor,
 	)
 
-	itemAt := func(index uint32, proofType ProofType) *Item {
-		assetProof, err := proofFile.ProofAt(index)
-		require.NoError(t, err)
-		rawProof, err := assetProof.Bytes()
-		require.NoError(t, err)
-
-		scriptKey := asset.NewScriptKey(
-			assetProof.Asset.ScriptKey.PubKey,
-		)
-		groupKey := &assetProof.Asset.GroupKey.GroupPubKey
-		return &Item{
-			ID: Identifier{
-				GroupKey:  groupKey,
-				ProofType: proofType,
-			},
-			Key: BaseLeafKey{
-				OutPoint:  assetProof.OutPoint(),
-				ScriptKey: &scriptKey,
-			},
-			Leaf: &Leaf{
-				GenesisWithGroup: GenesisWithGroup{
-					Genesis:  assetProof.Asset.Genesis,
-					GroupKey: assetProof.Asset.GroupKey,
-				},
-				RawProof: rawProof,
-				Asset:    &assetProof.Asset,
-				Amt:      assetProof.Asset.Amount,
-			},
-		}
-	}
-
 	items := []*Item{
-		itemAt(0, ProofTypeIssuance),
-		itemAt(1, ProofTypeTransfer),
-		itemAt(2, ProofTypeTransfer),
+		proofFileItem(t, proofFile, 0, ProofTypeIssuance),
+		proofFileItem(t, proofFile, 1, ProofTypeTransfer),
+		proofFileItem(t, proofFile, 2, ProofTypeTransfer),
 	}
 	fallback := &fallbackChainLookup{
 		err:   errors.New("sql: no rows in result set"),
 		calls: &atomic.Int32{},
 	}
-	archive := NewArchive(ArchiveConfig{
-		NewBaseTree: func(Identifier) StorageBackend {
-			return &mockStorageBackend{}
-		},
-		Multiverse:           &mockMultiverse{},
-		UniverseStats:        &mockTelemetry{},
-		HeaderVerifier:       proof.MockHeaderVerifier,
-		MerkleVerifier:       proof.MockMerkleVerifier,
-		GroupVerifier:        proof.MockGroupVerifier,
-		ChainLookupGenerator: fallback,
-	})
+	archive := newMockVerifierArchive(&mockMultiverse{}, fallback)
 
 	err := archive.UpsertProofLeafBatch(context.Background(), items)
 	require.NoError(t, err)
 	require.Zero(t, fallback.calls.Load())
+}
+
+// TestUpsertVerifiableProofLeafBatch verifies that a batch with an item whose
+// predecessor isn't held inserts the rest of the batch, and rejects that item
+// as well as the item in the batch that spends it, while the whole-batch
+// insert fails. This holds even if the spending item fails differently while
+// verified against its predecessor in the batch. A predecessor that can't be
+// looked up fails the batch rather than rejecting the item, without passing
+// for a batch that was stored.
+func TestUpsertVerifiableProofLeafBatch(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	anchor := newTestAnchor()
+
+	genesisProof, issuerPrivKey := proof.RandAnchoredGenesisProof(
+		t, anchor,
+	)
+	proofFile := proof.NewEmptyFile(proof.V0)
+	require.NoError(t, proofFile.AppendProof(genesisProof))
+
+	_, holderPrivKey, _ := proof.AppendRandTransfer(
+		t, proofFile, issuerPrivKey, anchor,
+	)
+	proof.AppendRandTransfer(t, proofFile, holderPrivKey, anchor)
+
+	// The batch leaves out the genesis proof, so the first transfer's
+	// predecessor isn't held, and the second transfer spends the first.
+	// An unrelated issuance verifies on its own.
+	newItems := func() []*Item {
+		return []*Item{
+			proofFileItem(t, proofFile, 1, ProofTypeTransfer),
+			proofFileItem(t, proofFile, 2, ProofTypeTransfer),
+			mintTestAsset(t, false),
+		}
+	}
+	chainLookup := &fallbackChainLookup{calls: &atomic.Int32{}}
+
+	mv := &mockMultiverse{}
+	archive := newMockVerifierArchive(mv, chainLookup)
+	items := newItems()
+	rejected, err := archive.UpsertVerifiableProofLeafBatch(ctx, items)
+	require.NoError(t, err)
+
+	rejectedItems := fn.Map(rejected, func(r RejectedItem) *Item {
+		return r.Item
+	})
+	require.ElementsMatch(t, items[:2], rejectedItems)
+	for _, r := range rejected {
+		require.ErrorContains(t, r.Err, "no previous proof returned")
+	}
+	require.Equal(t, items[2:], mv.upserted)
+
+	// The whole-batch insert fails on the same batch.
+	err = newMockVerifierArchive(&mockMultiverse{}, chainLookup).
+		UpsertProofLeafBatch(ctx, newItems())
+	require.ErrorContains(t, err, "no previous proof returned")
+
+	// The second transfer fails on its unknown group while verified
+	// against the first one in the batch, but that's not acted on, as the
+	// first one is rejected: verified without it, the second transfer is
+	// rejected too, and the unrelated issuance is inserted.
+	mv = &mockMultiverse{}
+	archive = newMockVerifierArchive(mv, chainLookup)
+	archive.cfg.GroupVerifier = func(*btcec.PublicKey) error {
+		return proof.ErrGroupKeyUnknown
+	}
+	items = newItems()
+	rejected, err = archive.UpsertVerifiableProofLeafBatch(ctx, items)
+	require.NoError(t, err)
+	rejectedItems = fn.Map(rejected, func(r RejectedItem) *Item {
+		return r.Item
+	})
+	require.ElementsMatch(t, items[:2], rejectedItems)
+	require.Equal(t, items[2:], mv.upserted)
+
+	// If the predecessor can't be looked up, nothing is known about the
+	// item, so the batch fails instead, to be retried.
+	errLookup := errors.New("database unavailable")
+	mv = &mockMultiverse{fetchErr: errLookup}
+	rejected, err = newMockVerifierArchive(mv, chainLookup).
+		UpsertVerifiableProofLeafBatch(ctx, newItems())
+	require.ErrorContains(t, err, errLookup.Error())
+	require.Empty(t, rejected)
+	require.Empty(t, mv.upserted)
+
+	// A failed multiverse repair during the lookup fails the batch too,
+	// and doesn't pass for a batch that was stored with its multiverse
+	// update pending.
+	mv = &mockMultiverse{fetchErr: fmt.Errorf("failed multiverse heal: "+
+		"%w", ErrMultiversePending)}
+	archive = newMockVerifierArchive(mv, chainLookup)
+	rejected, err = archive.UpsertVerifiableProofLeafBatch(ctx, newItems())
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrMultiversePending)
+	require.Empty(t, rejected)
+	require.Empty(t, mv.upserted)
+
+	err = archive.UpsertProofLeafBatch(ctx, newItems())
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrMultiversePending)
+	require.Empty(t, mv.upserted)
 }
 
 // TestUpsertProofLeafOutPointMismatch tests that a proof is rejected under a
