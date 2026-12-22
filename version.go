@@ -45,7 +45,7 @@ const (
 	AppMinor uint = 9
 
 	// AppPatch defines the application patch for this binary.
-	AppPatch uint = 99
+	AppPatch uint = 1
 
 	// AppStatus defines the release status of this binary (e.g. beta).
 	AppStatus = "alpha"
