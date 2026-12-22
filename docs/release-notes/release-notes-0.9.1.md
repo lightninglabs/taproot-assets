@@ -31,6 +31,12 @@
   macaroon. Connect with `?method=POST`, encode byte fields as hex, and send
   one JSON message per WebSocket frame.
 
+- [Universe sync no longer keeps every proof it inserts in memory until the
+  sync completes](https://github.com/lightninglabs/taproot-assets/pull/2420),
+  which could exhaust the memory of nodes that sync every universe, such as
+  those with global sync insert enabled. Fixes
+  [#2417](https://github.com/lightninglabs/taproot-assets/issues/2417).
+
 # New Features
 
 ## Functional Enhancements

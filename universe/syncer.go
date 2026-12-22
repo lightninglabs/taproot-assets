@@ -147,16 +147,21 @@ func (s *SimpleSyncer) RemoveSubscriber(
 // Ensure SimpleSyncer implements the fn.EventPublisher interface.
 var _ fn.EventPublisher[fn.Event, bool] = (*SimpleSyncer)(nil)
 
+// diffSink receives the sync diff of a universe as soon as the universe is
+// synced. It may be called concurrently.
+type diffSink func(AssetSyncDiff) error
+
 // executeSync attempts to sync the local Universe with the remote diff engine.
 // A simple approach where a set difference is used to find the set of assets
-// that need to be synced is used.
+// that need to be synced is used. The diff of each universe is handed to
+// onDiff as soon as the universe is synced.
 func (s *SimpleSyncer) executeSync(ctx context.Context, diffEngine DiffEngine,
-	syncType SyncType, syncConfigs SyncConfigs,
-	idsToSync []Identifier) ([]AssetSyncDiff, error) {
+	syncType SyncType, syncConfigs SyncConfigs, idsToSync []Identifier,
+	onDiff diffSink) error {
 
 	// Prevent the syncer from running twice.
 	if !s.isSyncing.CompareAndSwap(false, true) {
-		return nil, fmt.Errorf("sync is already in progress, please " +
+		return fmt.Errorf("sync is already in progress, please " +
 			"wait for it to finish")
 	}
 
@@ -194,7 +199,7 @@ func (s *SimpleSyncer) executeSync(ctx context.Context, diffEngine DiffEngine,
 	case len(idsToSync) != 0:
 		targetRoots, err = fetchRootsForIDs(ctx, idsToSync, diffEngine)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 	// If global insert is enabled we'll just fetch all the roots from the
@@ -204,7 +209,7 @@ func (s *SimpleSyncer) executeSync(ctx context.Context, diffEngine DiffEngine,
 
 		targetRoots, err = s.fetchAllRoots(ctx, diffEngine)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		// Examine universe IDs of returned roots and filter out
@@ -236,7 +241,7 @@ func (s *SimpleSyncer) executeSync(ctx context.Context, diffEngine DiffEngine,
 		// Retrieve roots for the gathered set of universes.
 		targetRoots, err = fetchRootsForIDs(ctx, uniIDs, diffEngine)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 
@@ -250,16 +255,15 @@ func (s *SimpleSyncer) executeSync(ctx context.Context, diffEngine DiffEngine,
 	// mid-batch and abort. See issue #2026 for the reported symptom.
 	sorted := partitionByProofType(targetRoots)
 
-	syncDiffs := make(chan AssetSyncDiff, len(targetRoots))
 	if err := s.syncRoots(
-		ctx, sorted.Issuance, diffEngine, syncDiffs,
+		ctx, sorted.Issuance, diffEngine, onDiff,
 	); err != nil {
-		return nil, err
+		return err
 	}
 	if err := s.syncRoots(
-		ctx, sorted.Transfer, diffEngine, syncDiffs,
+		ctx, sorted.Transfer, diffEngine, onDiff,
 	); err != nil {
-		return nil, err
+		return err
 	}
 	for _, r := range sorted.Other {
 		log.Warnf("Syncing UniverseRoot(%v) with unusual proof "+
@@ -267,13 +271,8 @@ func (s *SimpleSyncer) executeSync(ctx context.Context, diffEngine DiffEngine,
 			"exist for burn/ignore/mint-supply", r.ID.String(),
 			r.ID.ProofType)
 	}
-	if err := s.syncRoots(
-		ctx, sorted.Other, diffEngine, syncDiffs,
-	); err != nil {
-		return nil, err
-	}
 
-	return fn.Collect(syncDiffs), nil
+	return s.syncRoots(ctx, sorted.Other, diffEngine, onDiff)
 }
 
 // SortedRoots is a proof-type-partitioned view of a set of Root
@@ -319,14 +318,14 @@ func partitionByProofType(roots []Root) SortedRoots {
 // is what keeps DB transaction retries from exhausting themselves on
 // large sync sets, per issue #2026.
 func (s *SimpleSyncer) syncRoots(ctx context.Context, roots []Root,
-	diffEngine DiffEngine, syncDiffs chan<- AssetSyncDiff) error {
+	diffEngine DiffEngine, onDiff diffSink) error {
 
 	eg, ctx := errgroup.WithContext(ctx)
 	eg.SetLimit(s.cfg.SyncRootConcurrency)
 	for _, r := range roots {
 		r := r
 		eg.Go(func() error {
-			return s.syncRoot(ctx, r, diffEngine, syncDiffs)
+			return s.syncRoot(ctx, r, diffEngine, onDiff)
 		})
 	}
 	return eg.Wait()
@@ -387,7 +386,7 @@ func fetchRootsForIDs(ctx context.Context, idsToSync []Identifier,
 // syncRoot attempts to sync the local Universe with the remote diff engine for
 // a specific base root.
 func (s *SimpleSyncer) syncRoot(ctx context.Context, remoteRoot Root,
-	diffEngine DiffEngine, result chan<- AssetSyncDiff) error {
+	diffEngine DiffEngine, onDiff diffSink) error {
 
 	// First, we'll compare the remote root against the local root.
 	uniID := remoteRoot.ID
@@ -455,11 +454,10 @@ func (s *SimpleSyncer) syncRoot(ctx context.Context, remoteRoot Root,
 	// no-op registrar call that CollectBatch would issue on the
 	// closed empty channel.
 	if len(keysToFetch) == 0 {
-		result <- AssetSyncDiff{
+		return onDiff(AssetSyncDiff{
 			OldUniverseRoot: localRoot,
 			NewUniverseRoot: remoteRoot,
-		}
-		return nil
+		})
 	}
 
 	// Before we start fetching leaves, we already start our batch stream
@@ -646,10 +644,13 @@ func (s *SimpleSyncer) syncRoot(ctx context.Context, remoteRoot Root,
 
 	// To wrap up, we'll collect the set of leaves then convert them into a
 	// final sync diff.
-	result <- AssetSyncDiff{
+	err = onDiff(AssetSyncDiff{
 		OldUniverseRoot: localRoot,
 		NewUniverseRoot: remoteRoot,
 		NewLeafProofs:   newLeafProofs,
+	})
+	if err != nil {
+		return err
 	}
 
 	log.Infof("Sync for UniverseRoot(%v) complete!", uniID.String())
@@ -743,6 +744,58 @@ func (s *SimpleSyncer) SyncUniverse(ctx context.Context, host ServerAddr,
 	syncType SyncType, syncConfigs SyncConfigs,
 	idsToSync ...Identifier) ([]AssetSyncDiff, error) {
 
+	var (
+		diffsMtx sync.Mutex
+		diffs    []AssetSyncDiff
+	)
+	err := s.syncUniverse(
+		ctx, host, syncType, syncConfigs, idsToSync,
+		func(diff AssetSyncDiff) error {
+			diffsMtx.Lock()
+			defer diffsMtx.Unlock()
+
+			diffs = append(diffs, diff)
+
+			return nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return diffs, nil
+}
+
+// SyncUniverseCount is SyncUniverse for callers that only need to know how
+// many universes the sync changed. It doesn't keep the sync diffs, so the
+// memory a sync holds doesn't grow with the leaves it inserts.
+func (s *SimpleSyncer) SyncUniverseCount(ctx context.Context, host ServerAddr,
+	syncType SyncType, syncConfigs SyncConfigs,
+	idsToSync ...Identifier) (int, error) {
+
+	var numDiffs atomic.Int64
+	err := s.syncUniverse(
+		ctx, host, syncType, syncConfigs, idsToSync,
+		func(AssetSyncDiff) error {
+			numDiffs.Add(1)
+
+			return nil
+		},
+	)
+	if err != nil {
+		return 0, err
+	}
+
+	return int(numDiffs.Load()), nil
+}
+
+// syncUniverse synchronizes the local universe with the remote universe. The
+// diff of each universe is handed to onDiff as soon as the universe is synced,
+// once its subscribers have been notified of it.
+func (s *SimpleSyncer) syncUniverse(ctx context.Context, host ServerAddr,
+	syncType SyncType, syncConfigs SyncConfigs, idsToSync []Identifier,
+	onDiff diffSink) error {
+
 	log.Infof("Attempting to sync universe: host=%v, sync_type=%v, ids=%v",
 		host.HostStr(), syncType, spew.Sdump(idsToSync))
 
@@ -750,48 +803,40 @@ func (s *SimpleSyncer) SyncUniverse(ctx context.Context, host ServerAddr,
 	// Universe.
 	diffEngine, err := s.cfg.NewRemoteDiffEngine(host)
 	if err != nil {
-		return nil, fmt.Errorf("unable to create remote diff "+
-			"engine: %w", err)
+		return fmt.Errorf("unable to create remote diff engine: %w",
+			err)
 	}
 	defer diffEngine.Close()
 
-	// With the engine created, we can now sync the local Universe with the
-	// remote instance.
-	diffs, err := s.executeSync(
-		ctx, diffEngine, syncType, syncConfigs, idsToSync,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute sync: %w", err)
-	}
-
-	// Notify subscribers of the new sync diffs where the old and
-	// new Universe roots differ.
-	var events []fn.Event
-	for idx := range diffs {
-		diff := diffs[idx]
-
-		// Only notify subscribers if the old and new Universe roots
-		// differ.
+	// Notify subscribers of each new sync diff where the old and new
+	// Universe roots differ.
+	notify := func(diff AssetSyncDiff) error {
 		rootChange, err := diff.HasRootChanged()
 		if err != nil {
-			return nil, fmt.Errorf("unable to determine "+
-				"if root has changed: %w", err)
+			return fmt.Errorf("unable to determine if root has "+
+				"changed: %w", err)
 		}
 
 		if rootChange {
-			events = append(
-				events,
-				&SyncDiffEvent{
-					timestamp: time.Now().UTC(),
-					SyncDiff:  diff,
-				},
-			)
+			s.eventDistributor.NotifySubscribers(&SyncDiffEvent{
+				timestamp: time.Now().UTC(),
+				SyncDiff:  diff,
+			})
 		}
+
+		return onDiff(diff)
 	}
 
-	s.eventDistributor.NotifySubscribers(events...)
+	// With the engine created, we can now sync the local Universe with the
+	// remote instance.
+	err = s.executeSync(
+		ctx, diffEngine, syncType, syncConfigs, idsToSync, notify,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to execute sync: %w", err)
+	}
 
-	return diffs, nil
+	return nil
 }
 
 // fetchAllRoots fetches all the roots from the remote Universe. This function

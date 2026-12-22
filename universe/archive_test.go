@@ -517,6 +517,28 @@ func TestUpsertProofLeafBatchLogsOnlyNewLeaves(t *testing.T) {
 	require.ElementsMatch(t, expectedIDs, stats.logged())
 }
 
+// TestUpsertProofLeafBatchReleasesDecodedProofs tests that the leaves of a
+// batch don't keep their decoded proofs alive once the batch is stored.
+func TestUpsertProofLeafBatchReleasesDecodedProofs(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	items := []*Item{mintTestAsset(t, true), mintTestAsset(t, false)}
+
+	mv := &mockMultiverse{
+		knownRoots: make(map[IdentifierKey]Root),
+	}
+	archive := newTestArchiveWithStats(mv, &mockTelemetry{})
+
+	err := archive.UpsertProofLeafBatch(ctx, items)
+	require.NoError(t, err)
+
+	for _, item := range items {
+		require.Nil(t, item.Leaf.decodedProof)
+	}
+}
+
 // TestUpsertProofLeafBatchNoNewLeaves tests that a batch consisting entirely of
 // leaves we already hold logs no new proof events at all.
 func TestUpsertProofLeafBatchNoNewLeaves(t *testing.T) {
