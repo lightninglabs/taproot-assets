@@ -540,6 +540,15 @@ func (a *Archive) UpsertProofLeafBatch(ctx context.Context,
 	log.InfoS(ctx, "Verifying new proofs for insertion into Universe",
 		"count", len(items))
 
+	// The decoded proofs are only needed to verify and store the batch,
+	// so they're released once it's done instead of being kept alive by
+	// whoever holds on to the leaves.
+	defer func() {
+		for _, item := range items {
+			item.Leaf.decodedProof = nil
+		}
+	}()
+
 	// Issuance proofs that also create an asset group (a.k.a. group
 	// anchors) must be verified and stored before any issuance proofs that
 	// may be re-issuances into the same asset group. This is required for
