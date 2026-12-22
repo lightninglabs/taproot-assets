@@ -447,6 +447,101 @@ func TestBook_QueryAssetInfo(t *testing.T) {
 	}
 }
 
+// TestBook_DecDisplayForAssetID_NoMeta tests that DecDisplayForAssetID
+// returns an error identifiable as ErrAssetMetaNotFound via errors.Is for an
+// asset with no meta reveal, guarding against the store error being wrapped
+// with %v instead of %w and breaking the errors.Is chain.
+func TestBook_DecDisplayForAssetID_NoMeta(t *testing.T) {
+	ctx := context.Background()
+	assetID := asset.RandID(t)
+
+	mockStorage := &MockStorage{}
+	book := NewBook(BookConfig{
+		Store:        mockStorage,
+		KeyRing:      &MockKeyRing{},
+		Chain:        TestNet3Tap,
+		StoreTimeout: time.Second,
+	})
+
+	// The cache is empty, so it's populated from all known asset meta
+	// first; our asset isn't in it either.
+	mockStorage.On("FetchAllAssetMeta", ctx).
+		Return(map[asset.ID]*proof.MetaReveal{}, nil).
+		Once()
+
+	// With no Syncer configured, the per-asset lookup returns
+	// ErrAssetMetaNotFound directly.
+	mockStorage.On("FetchAssetMetaForAsset", ctx, assetID).
+		Return((*proof.MetaReveal)(nil), ErrAssetMetaNotFound).
+		Once()
+
+	opt, err := book.DecDisplayForAssetID(ctx, assetID)
+	require.ErrorIs(t, err, ErrAssetMetaNotFound)
+	require.True(t, opt.IsNone())
+
+	mockStorage.AssertExpectations(t)
+}
+
+// TestBook_LocalDecDisplayForAssetID tests that LocalDecDisplayForAssetID never
+// triggers a federation sync for an asset with unknown meta, while
+// DecDisplayForAssetID does and surfaces the sync failure.
+func TestBook_LocalDecDisplayForAssetID(t *testing.T) {
+	ctx := context.Background()
+	unknownID := asset.RandID(t)
+	knownID := asset.RandID(t)
+
+	mockStorage := &MockStorage{}
+	mockSyncer := &MockAssetSyncer{}
+	book := NewBook(BookConfig{
+		Store:        mockStorage,
+		Syncer:       mockSyncer,
+		KeyRing:      &MockKeyRing{},
+		Chain:        TestNet3Tap,
+		StoreTimeout: time.Second,
+	})
+
+	mockStorage.On("FetchAllAssetMeta", ctx).
+		Return(map[asset.ID]*proof.MetaReveal{}, nil)
+	mockStorage.On("FetchAssetMetaForAsset", ctx, unknownID).
+		Return((*proof.MetaReveal)(nil), ErrAssetMetaNotFound)
+
+	// The store must only be queried once for the known asset, as the
+	// second lookup is served from the cache.
+	mockStorage.On("FetchAssetMetaForAsset", ctx, knownID).
+		Return(&proof.MetaReveal{
+			DecimalDisplay: fn.Some(uint32(6)),
+		}, nil).
+		Once()
+
+	// The local lookup reports the missing meta without using the syncer.
+	opt, err := book.LocalDecDisplayForAssetID(ctx, unknownID)
+	require.ErrorIs(t, err, ErrAssetMetaNotFound)
+	require.True(t, opt.IsNone())
+	mockSyncer.AssertNotCalled(t, "SyncAssetInfo", mock.Anything,
+		mock.Anything)
+
+	// A locally known meta is returned, then cached.
+	for range 2 {
+		opt, err = book.LocalDecDisplayForAssetID(ctx, knownID)
+		require.NoError(t, err)
+		require.Equal(t, fn.Some(uint32(6)), opt)
+	}
+
+	// The regular lookup still falls back to the federation. A failed sync
+	// isn't reported as ErrAssetMetaNotFound.
+	errSync := errors.New("sync failed")
+	mockSyncer.On("SyncAssetInfo", ctx, mock.Anything).
+		Return(errSync).
+		Once()
+
+	_, err = book.DecDisplayForAssetID(ctx, unknownID)
+	require.ErrorIs(t, err, errSync)
+	require.NotErrorIs(t, err, ErrAssetMetaNotFound)
+
+	mockStorage.AssertExpectations(t)
+	mockSyncer.AssertExpectations(t)
+}
+
 // MockStorage is a mock implementation of the Storage interface.
 type MockStorage struct {
 	mock.Mock

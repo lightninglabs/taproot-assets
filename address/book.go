@@ -251,6 +251,12 @@ type Book struct {
 
 	// decDisplayCacheMtx guards the decimalDisplayCache map.
 	decDisplayCacheMtx sync.Mutex
+
+	// decDisplaySyncMtx serializes the federation syncs triggered by
+	// decimal display lookups. It is separate from decDisplayCacheMtx so
+	// that local lookups never wait on a sync. If both are needed, this
+	// mutex must be acquired first.
+	decDisplaySyncMtx sync.Mutex
 }
 
 // A compile-time assertion to make sure Book satisfies the
@@ -536,8 +542,48 @@ func (b *Book) FetchAssetMetaForAsset(ctx context.Context,
 }
 
 // DecDisplayForAssetID attempts to fetch the meta reveal for a specific asset
-// ID and extract the decimal display value from it.
+// ID and extract the decimal display value from it. If the meta isn't known
+// locally, it is looked up in the universe federation if a syncer is
+// configured.
 func (b *Book) DecDisplayForAssetID(ctx context.Context,
+	id asset.ID) (fn.Option[uint32], error) {
+
+	opt, err := b.LocalDecDisplayForAssetID(ctx, id)
+	if !errors.Is(err, ErrAssetMetaNotFound) || b.cfg.Syncer == nil {
+		return opt, err
+	}
+
+	b.decDisplaySyncMtx.Lock()
+	defer b.decDisplaySyncMtx.Unlock()
+
+	// This checks the local store again before syncing, so we won't sync
+	// if another caller already did while we waited for the mutex.
+	meta, err := b.FetchAssetMetaForAsset(ctx, id)
+	if err != nil {
+		return fn.None[uint32](), fmt.Errorf("unable to fetch asset "+
+			"meta for asset_id=%v: %w", id, err)
+	}
+
+	opt, err = meta.DecDisplayOption()
+	if err != nil {
+		return fn.None[uint32](), fmt.Errorf("unable to extract "+
+			"decimal display option for asset %v: %w", id, err)
+	}
+
+	// Store the value in the cache for future lookups.
+	b.decDisplayCacheMtx.Lock()
+	b.decimalDisplayCache[id] = opt
+	b.decDisplayCacheMtx.Unlock()
+
+	return opt, nil
+}
+
+// LocalDecDisplayForAssetID extracts the decimal display value from the meta
+// reveal of a specific asset ID, consulting only the local store. If the meta
+// isn't known locally, ErrAssetMetaNotFound is returned and nothing is fetched
+// from the federation, so this is safe to call from paths that must not block
+// on network access.
+func (b *Book) LocalDecDisplayForAssetID(ctx context.Context,
 	id asset.ID) (fn.Option[uint32], error) {
 
 	b.decDisplayCacheMtx.Lock()
@@ -552,7 +598,7 @@ func (b *Book) DecDisplayForAssetID(ctx context.Context,
 		allMeta, err := b.cfg.Store.FetchAllAssetMeta(ctx)
 		if err != nil {
 			return fn.None[uint32](), fmt.Errorf("unable to fetch "+
-				"all asset meta: %v", err)
+				"all asset meta: %w", err)
 		}
 
 		for assetID, meta := range allMeta {
@@ -564,7 +610,7 @@ func (b *Book) DecDisplayForAssetID(ctx context.Context,
 			if err != nil {
 				return fn.None[uint32](), fmt.Errorf("unable "+
 					"to extract decimal display option "+
-					"for asset %v: %v", assetID, err)
+					"for asset %v: %w", assetID, err)
 			}
 
 			b.decimalDisplayCache[assetID] = displayOpt
@@ -579,16 +625,19 @@ func (b *Book) DecDisplayForAssetID(ctx context.Context,
 	// If we don't have the value in the cache, it was added after we filled
 	// the cache, and we'll attempt to fetch the asset meta from the
 	// database instead.
-	meta, err := b.FetchAssetMetaForAsset(ctx, id)
+	meta, err := b.cfg.Store.FetchAssetMetaForAsset(ctx, id)
+	if err == nil && meta == nil {
+		err = ErrAssetMetaNotFound
+	}
 	if err != nil {
 		return fn.None[uint32](), fmt.Errorf("unable to fetch asset "+
-			"meta for asset_id=%v :%v", id, err)
+			"meta for asset_id=%v: %w", id, err)
 	}
 
 	opt, err := meta.DecDisplayOption()
 	if err != nil {
 		return fn.None[uint32](), fmt.Errorf("unable to extract "+
-			"decimal display option for asset %v: %v", id, err)
+			"decimal display option for asset %v: %w", id, err)
 	}
 
 	// Store the value in the cache for future lookups.

@@ -1640,6 +1640,45 @@ func (r *RPCServer) listBalancesByGroupKey(ctx context.Context,
 			GroupKey: groupKey,
 			Balance:  balance.Balance,
 		}
+
+		// Add the genesis info and decimal display of the group's
+		// representative issuance, if one was found.
+		gen := balance.Genesis.UnwrapToPtr()
+		if gen == nil {
+			resp.AssetGroupBalances[groupKeyString] = groupBalance
+			continue
+		}
+
+		groupBalance.AssetGenesis = rpcutils.MarshalGenesisInfo(
+			gen, gen.Type,
+		)
+
+		// Fetch the decimal display for this asset ID. We only consult
+		// the local store, as listing balances must never block on, or
+		// fail because of, a federation sync.
+		decDisplay, err := r.cfg.AddrBook.LocalDecDisplayForAssetID(
+			ctx, gen.ID(),
+		)
+		switch {
+		case errors.Is(err, address.ErrAssetMetaNotFound):
+			// The asset's meta isn't known locally, so we leave
+			// DecimalDisplay unset.
+
+		case err != nil:
+			return nil, fmt.Errorf("unable to fetch decimal "+
+				"display for asset %v: %w", gen.ID(), err)
+
+		default:
+			groupBalance.DecimalDisplay = fn.MapOptionZ(
+				decDisplay,
+				func(d uint32) *taprpc.DecimalDisplay {
+					return &taprpc.DecimalDisplay{
+						DecimalDisplay: d,
+					}
+				},
+			)
+		}
+
 		resp.AssetGroupBalances[groupKeyString] = groupBalance
 	}
 
