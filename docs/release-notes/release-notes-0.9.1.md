@@ -49,6 +49,9 @@
 
 ## Config Changes
 
+- The default `universerpccourier.servicerequestimeout` is now 30 seconds,
+  up from 5 seconds.
+
 ## Code Health
 
 ## Breaking Changes
