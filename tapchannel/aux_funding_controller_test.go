@@ -789,12 +789,12 @@ func TestValidateLocalProofCourier(t *testing.T) {
 				},
 			}
 
-			// We use a short timeout here, since we don't want to
-			// wait for the full default timeout of the funding
-			// controller
+			// Allow a real connection time to complete under the
+			// race detector. No case expects the connection to
+			// fail, so a generous deadline doesn't slow the test.
 			ctxb := context.Background()
 			ctxb, cancel := context.WithTimeout(
-				ctxb, grpcmock.StartupWaitTime*2,
+				ctxb, 5*time.Second,
 			)
 			defer cancel()
 
