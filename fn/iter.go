@@ -38,7 +38,7 @@ func ForEachMapItem[T any, K comparable](items map[K]T, f func(K, T)) {
 // each item in the passed slice, receiving both the index number as well as
 // the item itself.
 func Enumerate[T any](items []T, f func(int, T)) {
-	for i := 0; i < len(items)-1; i++ {
+	for i := 0; i < len(items); i++ {
 		item := items[i]
 		f(i, item)
 	}
