@@ -47,6 +47,9 @@ const (
 	// keys hash data decoded from the stored proofs, so this cannot be
 	// expressed as portable SQL.
 	Migration75UniverseAssetLeafKeys = 75
+
+	// Migration78OddTypes recovers committed asset records from proofs.
+	Migration78OddTypes = 78
 )
 
 // programmaticMigration is a function type for a function that performs a
@@ -68,6 +71,8 @@ var (
 		Migration72BackfillProofProvenance: backfillProofProvenance,
 
 		Migration75UniverseAssetLeafKeys: migrateUniverseLeafKeys,
+
+		Migration78OddTypes: backfillOddTypes,
 	}
 )
 
@@ -191,6 +196,24 @@ func makeProgrammaticMigrations(db DatabaseBackend,
 	return programmaticMigrEntries
 }
 
+// legacyMigrationAssets preserves the projection used before migration 77.
+func legacyMigrationAssets(ctx context.Context, q sqlc.Querier) (
+	[]ConfirmedAsset, assetWitnesses, error) {
+
+	rows, err := q.LegacyAssetsForMigration(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	assets := make([]ConfirmedAsset, len(rows))
+	ids := make([]int64, len(rows))
+	for i, row := range rows {
+		assets[i] = ConfirmedAsset(row)
+		ids[i] = row.AssetPrimaryKey
+	}
+	witnesses, err := fetchAssetWitnesses(ctx, q, ids)
+	return assets, witnesses, err
+}
+
 // determineAndAssignScriptKeyType attempts to detect the type of the script
 // keys that don't have a type set yet.
 func determineAndAssignScriptKeyType(ctx context.Context,
@@ -203,12 +226,7 @@ func determineAndAssignScriptKeyType(ctx context.Context,
 	// We start by fetching all assets, even the spent ones. We then collect
 	// a list of the burn keys from the assets (because burn keys can only
 	// be calculated from the asset's witness).
-	assetFilter := QueryAssetFilters{
-		Now: sqlTime(defaultClock.Now().UTC()),
-	}
-	dbAssets, assetWitnesses, err := fetchAssetsWithWitness(
-		ctx, q, assetFilter,
-	)
+	dbAssets, assetWitnesses, err := legacyMigrationAssets(ctx, q)
 	if err != nil {
 		return fmt.Errorf("error fetching assets: %w", err)
 	}
@@ -324,12 +342,7 @@ func insertAssetBurns(ctx context.Context, q sqlc.Querier) error {
 	// We start by fetching all assets, even the spent ones. We then collect
 	// a list of the burn keys from the assets (because burn keys can only
 	// be calculated from the asset's witness).
-	assetFilter := QueryAssetFilters{
-		Now: sqlTime(defaultClock.Now().UTC()),
-	}
-	dbAssets, assetWitnesses, err := fetchAssetsWithWitness(
-		ctx, q, assetFilter,
-	)
+	dbAssets, assetWitnesses, err := legacyMigrationAssets(ctx, q)
 	if err != nil {
 		return fmt.Errorf("error fetching assets: %w", err)
 	}

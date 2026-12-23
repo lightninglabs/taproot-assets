@@ -1,0 +1,1 @@
+-- Keep recovered data until the column is dropped by migration 77.

@@ -244,6 +244,7 @@ type Querier interface {
 	// timestamp reaches the same row as the migration.
 	FetchMintingBatchesByInverseState(ctx context.Context, batchState int16) ([]FetchMintingBatchesByInverseStateRow, error)
 	FetchMultiverseRoot(ctx context.Context, namespaceRoot string) (FetchMultiverseRootRow, error)
+	FetchOddTypeCandidates(ctx context.Context, arg FetchOddTypeCandidatesParams) ([]FetchOddTypeCandidatesRow, error)
 	FetchOrphanManagedUTXOs(ctx context.Context, arg FetchOrphanManagedUTXOsParams) ([]FetchOrphanManagedUTXOsRow, error)
 	FetchPeerAcceptedBuyPeerByScid(ctx context.Context, scid int64) ([]byte, error)
 	FetchReorgAnchoring(ctx context.Context, id int64) (ReorgAnchoring, error)
@@ -385,6 +386,8 @@ type Querier interface {
 	// the root comparison on the enumeration path instead.
 	InsertUniverseLeafJournal(ctx context.Context, arg InsertUniverseLeafJournalParams) error
 	InsertUniverseServer(ctx context.Context, arg InsertUniverseServerParams) error
+	// Migrations 50 and 51 run before the odd record column exists.
+	LegacyAssetsForMigration(ctx context.Context) ([]LegacyAssetsForMigrationRow, error)
 	LinkDanglingSupplyUpdateEvents(ctx context.Context, arg LinkDanglingSupplyUpdateEventsParams) error
 	ListClaimedOutpoints(ctx context.Context, arg ListClaimedOutpointsParams) ([]ListClaimedOutpointsRow, error)
 	ListLiveReorgAnchorings(ctx context.Context) ([]ReorgAnchoring, error)
@@ -519,6 +522,7 @@ type Querier interface {
 	// Their expected-output rows (addr_event_outputs) stand: they
 	// describe the address's expectation, not materialized state.
 	ResetAddrEventsByAnchorTx(ctx context.Context, arg ResetAddrEventsByAnchorTxParams) (int64, error)
+	RestoreAssetOddTypes(ctx context.Context, arg RestoreAssetOddTypesParams) (int64, error)
 	// The inverse of ReAnchorPassiveAssets: restore the anchor UTXO and
 	// the spend-template fields that the re-anchor reset.
 	RestoreAssetSpendTemplate(ctx context.Context, arg RestoreAssetSpendTemplateParams) error

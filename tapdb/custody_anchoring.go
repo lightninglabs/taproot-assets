@@ -466,22 +466,37 @@ func (a *AssetStore) storeReceivedProofs(ctx context.Context,
 	for _, verified := range proofs {
 		p := verified.AnnotatedProof()
 
-		have, err := hasReceivedProof(ctx, q, p.Locator)
+		stored, err := a.storeReceivedProof(ctx, q, p)
 		if err != nil {
 			return nil, nil, err
 		}
-		if have {
+		if !stored {
 			continue
 		}
 
-		if err := a.importAssetFromProof(ctx, q, p); err != nil {
-			return nil, nil, fmt.Errorf(
-				"unable to import asset: %w", err,
-			)
-		}
 		imported = append(imported, p.Blob)
 		locators = append(locators, p.Locator)
 	}
 
 	return imported, locators, nil
+}
+
+// storeReceivedProof reports whether a verified proof was imported or
+// repaired. An unchanged duplicate returns false.
+func (a *AssetStore) storeReceivedProof(ctx context.Context,
+	q ActiveAssetsStore, p *proof.AnnotatedProof) (bool, error) {
+
+	have, err := hasReceivedProof(ctx, q, p.Locator)
+	if err != nil {
+		return false, err
+	}
+	if have {
+		return repairReceivedOddTypes(ctx, q, p)
+	}
+
+	if err := a.importAssetFromProof(ctx, q, p); err != nil {
+		return false, fmt.Errorf("unable to import asset: %w", err)
+	}
+
+	return true, nil
 }

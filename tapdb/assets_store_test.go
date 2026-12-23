@@ -28,6 +28,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/tapscript"
 	"github.com/lightningnetwork/lnd/input"
 	"github.com/lightningnetwork/lnd/keychain"
+	"github.com/lightningnetwork/lnd/tlv"
 	"github.com/stretchr/testify/require"
 )
 
@@ -674,6 +675,7 @@ type assetDesc struct {
 	leasedUntil time.Time
 
 	assetVersion *asset.Version
+	oddTypes     tlv.TypeMap
 }
 
 type assetGenerator struct {
@@ -790,6 +792,7 @@ func (a *assetGenerator) genAssets(t *testing.T, assetStore *AssetStore,
 			))
 		}
 		newAssets[idx] = randAsset(t, opts...)
+		newAssets[idx].UnknownOddTypes = desc.oddTypes
 
 		// Group assets by anchor point before building tap commitments.
 		assetCommitment, err := commitment.NewAssetCommitment(

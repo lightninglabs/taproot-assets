@@ -18,6 +18,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/tapdb/sqlc"
 	"github.com/lightninglabs/taproot-assets/tapfreighter"
 	"github.com/lightningnetwork/lnd/keychain"
+	"github.com/lightningnetwork/lnd/tlv"
 	"github.com/stretchr/testify/require"
 )
 
@@ -86,6 +87,7 @@ func TestPorterAnchoringPersistence(t *testing.T) {
 		anchorPoint: assetGen.anchorPoints[0],
 		scriptKey:   &targetScriptKey,
 		amt:         16,
+		oddTypes:    tlv.TypeMap{101: {1}},
 	}})
 
 	allAssets, err := assetsStore.FetchAllAssets(ctx, true, false, nil)
@@ -162,7 +164,10 @@ func TestPorterAnchoringPersistence(t *testing.T) {
 		),
 	}
 
+	// Each output must use its own suffix. The receiver changes the
+	// input record and the change output drops it entirely.
 	receiverAsset := inputAsset.Copy()
+	receiverAsset.UnknownOddTypes = tlv.TypeMap{101: {2}, 103: {3}}
 	receiverAsset.ScriptKey = newScriptKey
 	receiverAsset.PrevWitnesses = []asset.Witness{{
 		PrevID:    &inputPrevID,
@@ -173,6 +178,7 @@ func TestPorterAnchoringPersistence(t *testing.T) {
 	require.NoError(t, err)
 
 	senderAsset := inputAsset.Copy()
+	senderAsset.UnknownOddTypes = nil
 	senderAsset.ScriptKey = newScriptKey2
 	senderAsset.PrevWitnesses = []asset.Witness{{
 		PrevID:    &inputPrevID,
@@ -270,6 +276,25 @@ func TestPorterAnchoringPersistence(t *testing.T) {
 			ctx, true, true, nil,
 		)
 		require.NoError(t, err)
+
+		for _, a := range assets {
+			switch a.AnchorOutpoint {
+			case inputAnchorPoint:
+				require.Equal(t, tlv.TypeMap{101: {1}},
+					a.UnknownOddTypes)
+
+			case parcel.Outputs[0].Anchor.OutPoint:
+				require.Equal(t, receiverAsset.UnknownOddTypes,
+					a.UnknownOddTypes)
+
+			case parcel.Outputs[1].Anchor.OutPoint:
+				require.Nil(t, a.UnknownOddTypes)
+
+			default:
+				t.Fatalf("unexpected anchor %v",
+					a.AnchorOutpoint)
+			}
+		}
 
 		return len(assets)
 	}
@@ -429,6 +454,7 @@ func TestPorterAnchoringPersistence(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, assets, 1)
 	require.False(t, assets[0].IsSpent)
+	require.Equal(t, tlv.TypeMap{101: {1}}, assets[0].UnknownOddTypes)
 
 	parcels, err = assetsStore.QueryParcels(ctx, nil, true)
 	require.NoError(t, err)
@@ -2088,6 +2114,7 @@ func TestPorterPassiveFollowsIdentity(t *testing.T) {
 	// The active asset and the passive holding share one anchor
 	// output.
 	activeKey, passiveKey := newKey(), newKey()
+	odd := tlv.TypeMap{101: {1, 2}, 103: {0}}
 	assetGen := newAssetGenerator(t, 2, 1)
 	anchorPoint := assetGen.anchorPoints[0]
 	assetGen.genAssets(t, assetsStore, []assetDesc{{
@@ -2099,6 +2126,7 @@ func TestPorterPassiveFollowsIdentity(t *testing.T) {
 		assetGen:    assetGen.assetGens[1],
 		anchorPoint: anchorPoint,
 		scriptKey:   &passiveKey,
+		oddTypes:    odd,
 		amt:         5,
 	}})
 
@@ -2379,6 +2407,15 @@ func TestPorterPassiveFollowsIdentity(t *testing.T) {
 		return file
 	}
 	passiveAnchor := func() wire.OutPoint {
+		var raw []byte
+		require.NoError(t, db.QueryRowContext(ctx,
+			"SELECT unknown_odd_types FROM assets "+
+				"WHERE asset_id = $1",
+			passiveDBID).Scan(&raw))
+		records, decodeErr := decodeOddTypes(raw)
+		require.NoError(t, decodeErr)
+		require.Equal(t, odd, records)
+
 		var pointBytes []byte
 		err := db.DB.QueryRowContext(
 			ctx, "SELECT utxos.outpoint FROM assets "+

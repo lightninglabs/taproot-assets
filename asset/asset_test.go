@@ -1464,3 +1464,24 @@ func TestSpecifierEqual(t *testing.T) {
 		})
 	}
 }
+
+// TestCopyOddTypes checks that editing a spend template cannot mutate
+// the committed records of the input asset.
+func TestCopyOddTypes(t *testing.T) {
+	a := RandAsset(t, Normal)
+	a.UnknownOddTypes = nil
+	require.Nil(t, a.Copy().UnknownOddTypes)
+	a.UnknownOddTypes = tlv.TypeMap{}
+	require.NotNil(t, a.Copy().UnknownOddTypes)
+
+	a.UnknownOddTypes = tlv.TypeMap{101: {1, 2}, 103: {}}
+	for _, out := range []*Asset{a.Copy(), a.CopySpendTemplate()} {
+		require.Equal(t, a.UnknownOddTypes, out.UnknownOddTypes)
+		out.UnknownOddTypes[101][0] = 0
+		delete(out.UnknownOddTypes, 103)
+		out.UnknownOddTypes[105] = []byte{42}
+		require.Equal(t, tlv.TypeMap{
+			101: {1, 2}, 103: {},
+		}, a.UnknownOddTypes)
+	}
+}

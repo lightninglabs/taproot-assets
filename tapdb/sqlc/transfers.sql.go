@@ -92,19 +92,21 @@ const ApplyPendingOutput = `-- name: ApplyPendingOutput :one
 WITH spent_asset AS (
     SELECT genesis_id, asset_group_witness_id, script_version
     FROM assets
-    WHERE assets.asset_id = $10
+    WHERE assets.asset_id = $11
 )
 INSERT INTO assets (
     genesis_id, version, asset_group_witness_id, script_version, lock_time,
     relative_lock_time, script_key_id, anchor_utxo_id, amount,
-    split_commitment_root_hash, split_commitment_root_value, spent
+    split_commitment_root_hash, split_commitment_root_value, spent,
+    unknown_odd_types
 ) VALUES (
     (SELECT genesis_id FROM spent_asset),
     $1,
     (SELECT asset_group_witness_id FROM spent_asset),
     (SELECT script_version FROM spent_asset),
     $2, $3, $4, $5, $6,
-    $7, $8, $9
+    $7, $8, $9,
+    $10
 )
 ON CONFLICT (genesis_id, script_key_id, anchor_utxo_id)
     -- This is a NOP, anchor_utxo_id is one of the unique fields that caused the
@@ -123,6 +125,7 @@ type ApplyPendingOutputParams struct {
 	SplitCommitmentRootHash  []byte
 	SplitCommitmentRootValue sql.NullInt64
 	Spent                    bool
+	UnknownOddTypes          []byte
 	SpentAssetID             int64
 }
 
@@ -137,6 +140,7 @@ func (q *Queries) ApplyPendingOutput(ctx context.Context, arg ApplyPendingOutput
 		arg.SplitCommitmentRootHash,
 		arg.SplitCommitmentRootValue,
 		arg.Spent,
+		arg.UnknownOddTypes,
 		arg.SpentAssetID,
 	)
 	var asset_id int64
@@ -1100,15 +1104,17 @@ func (q *Queries) ReAnchorPassiveAssets(ctx context.Context, arg ReAnchorPassive
 const RestoreAssetSpendTemplate = `-- name: RestoreAssetSpendTemplate :exec
 UPDATE assets
 SET anchor_utxo_id = $1,
-    split_commitment_root_hash = $2,
-    split_commitment_root_value = $3,
-    lock_time = $4,
-    relative_lock_time = $5
-WHERE asset_id = $6
+    unknown_odd_types = $2,
+    split_commitment_root_hash = $3,
+    split_commitment_root_value = $4,
+    lock_time = $5,
+    relative_lock_time = $6
+WHERE asset_id = $7
 `
 
 type RestoreAssetSpendTemplateParams struct {
 	AnchorUtxoID             sql.NullInt64
+	UnknownOddTypes          []byte
 	SplitCommitmentRootHash  []byte
 	SplitCommitmentRootValue sql.NullInt64
 	LockTime                 sql.NullInt32
@@ -1121,6 +1127,7 @@ type RestoreAssetSpendTemplateParams struct {
 func (q *Queries) RestoreAssetSpendTemplate(ctx context.Context, arg RestoreAssetSpendTemplateParams) error {
 	_, err := q.db.ExecContext(ctx, RestoreAssetSpendTemplate,
 		arg.AnchorUtxoID,
+		arg.UnknownOddTypes,
 		arg.SplitCommitmentRootHash,
 		arg.SplitCommitmentRootValue,
 		arg.LockTime,

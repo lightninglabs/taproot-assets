@@ -1149,6 +1149,13 @@ func fetchAssetSprouts(ctx context.Context, q PendingAssetStore,
 				"%w", err)
 		}
 
+		assetSprout.UnknownOddTypes, err = decodeOddTypes(
+			sprout.UnknownOddTypes,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("decode asset odd TLVs: %w", err)
+		}
+
 		// TODO(roasbeef): need to update the above to set the
 		// witnesses of a valid asset
 		sprouts[i] = assetSprout

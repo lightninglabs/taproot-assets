@@ -355,8 +355,16 @@ func (a *AssetStore) applyAnchorTxConfirm(ctx context.Context,
 			// We'll overwrite all other fields.
 			templateID, ok := copyTemplateIDs[outProofAsset.ID()]
 			if ok {
+				odd, err := encodeOddTypes(
+					outProofAsset.UnknownOddTypes,
+				)
+				if err != nil {
+					return nil, err
+				}
+
 				//nolint:lll
 				params := ApplyPendingOutput{
+					UnknownOddTypes:          odd,
 					ScriptKeyID:              out.ScriptKey.ScriptKeyID,
 					AnchorUtxoID:             sqlInt64(out.AnchorUtxoID),
 					Amount:                   out.Amount,
@@ -1125,8 +1133,13 @@ func (a *AssetStore) rollBackPassiveFile(ctx context.Context,
 			int64(prevProof.Asset.SplitCommitmentRoot.NodeSum()),
 		)
 	}
+	odd, err := encodeOddTypes(prevProof.Asset.UnknownOddTypes)
+	if err != nil {
+		return nil, err
+	}
 	err = q.RestoreAssetSpendTemplate(
 		ctx, sqlc.RestoreAssetSpendTemplateParams{
+			UnknownOddTypes:          odd,
 			AssetID:                  assetID,
 			AnchorUtxoID:             sqlInt64(oldUtxo.UtxoID),
 			SplitCommitmentRootHash:  splitRootHash,

@@ -65,6 +65,7 @@ type Asset struct {
 	SplitCommitmentRootValue sql.NullInt64
 	AnchorUtxoID             sql.NullInt64
 	Spent                    bool
+	UnknownOddTypes          []byte
 }
 
 type AssetBurnTransfer struct {

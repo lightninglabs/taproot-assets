@@ -377,7 +377,7 @@ CREATE TABLE assets (
     -- set for assets that were transferred in an active manner (as part of an
     -- user initiated transfer). Passive assets that are just re-anchored are
     -- updated in-place.
-    spent BOOLEAN NOT NULL DEFAULT FALSE,
+    spent BOOLEAN NOT NULL DEFAULT FALSE, unknown_odd_types BLOB,
     
     UNIQUE(asset_id, genesis_id, script_key_id)
 );
