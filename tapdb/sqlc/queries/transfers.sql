@@ -179,14 +179,16 @@ WITH spent_asset AS (
 INSERT INTO assets (
     genesis_id, version, asset_group_witness_id, script_version, lock_time,
     relative_lock_time, script_key_id, anchor_utxo_id, amount,
-    split_commitment_root_hash, split_commitment_root_value, spent
+    split_commitment_root_hash, split_commitment_root_value, spent,
+    unknown_odd_types
 ) VALUES (
     (SELECT genesis_id FROM spent_asset),
     @asset_version,
     (SELECT asset_group_witness_id FROM spent_asset),
     (SELECT script_version FROM spent_asset),
     @lock_time, @relative_lock_time, @script_key_id, @anchor_utxo_id, @amount,
-    @split_commitment_root_hash, @split_commitment_root_value, @spent
+    @split_commitment_root_hash, @split_commitment_root_value, @spent,
+    @unknown_odd_types
 )
 ON CONFLICT (genesis_id, script_key_id, anchor_utxo_id)
     -- This is a NOP, anchor_utxo_id is one of the unique fields that caused the
@@ -486,6 +488,7 @@ WHERE asset_id = @asset_id;
 -- the spend-template fields that the re-anchor reset.
 UPDATE assets
 SET anchor_utxo_id = @anchor_utxo_id,
+    unknown_odd_types = @unknown_odd_types,
     split_commitment_root_hash = @split_commitment_root_hash,
     split_commitment_root_value = @split_commitment_root_value,
     lock_time = @lock_time,

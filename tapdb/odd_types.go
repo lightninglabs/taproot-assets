@@ -153,3 +153,47 @@ func restoreOddTypes(ctx context.Context, q UpsertAssetStore, id int64,
 	})
 	return n != 0, err
 }
+
+// repairReceivedOddTypes repairs a verified duplicate receive skipped by
+// migration 78. Look up the verified snapshot independently of the caller's
+// locator and refresh the proof mirror only when repairing the row.
+func repairReceivedOddTypes(ctx context.Context, q ActiveAssetsStore,
+	p *proof.AnnotatedProof) (bool, error) {
+
+	if p.AssetSnapshot == nil || p.Asset == nil ||
+		len(p.Asset.UnknownOddTypes) == 0 {
+
+		return false, nil
+	}
+	id := p.Asset.ID()
+	key := p.Asset.ScriptKey.PubKey.SerializeCompressed()
+	point, err := encodeOutpoint(p.AssetSnapshot.OutPoint)
+	if err != nil {
+		return false, err
+	}
+	ids, err := q.FetchAssetID(ctx, FetchAssetID{
+		TweakedScriptKey: key,
+		Outpoint:         point,
+		GenesisAssetID:   id[:],
+	})
+	if err != nil {
+		return false, err
+	}
+	if len(ids) != 1 {
+		return false, fmt.Errorf("expected one asset at %v",
+			p.AssetSnapshot.OutPoint)
+	}
+	raw, err := encodeOddTypes(p.Asset.UnknownOddTypes)
+	if err != nil {
+		return false, err
+	}
+	repaired, err := restoreOddTypes(ctx, q, ids[0], raw)
+	if err != nil || !repaired {
+		return false, err
+	}
+	indexed, err := NewIndexedProofFile(p.Blob)
+	if err != nil {
+		return false, err
+	}
+	return true, StoreIndexedAssetProof(ctx, q, ids[0], indexed)
+}

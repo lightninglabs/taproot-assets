@@ -31,6 +31,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/tapsend"
 	"github.com/lightningnetwork/lnd/clock"
 	"github.com/lightningnetwork/lnd/keychain"
+	"github.com/lightningnetwork/lnd/tlv"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/exp/maps"
 )
@@ -895,6 +896,13 @@ func TestAddSproutsToBatch(t *testing.T) {
 		t, genesisPacket.Pkt.UnsignedTx.TxIn[0].PreviousOutPoint,
 		mintingBatch.Seedlings, seedlingGroups,
 	)
+
+	// One leaf carries opaque records. Rebuild the commitment before
+	// writing the batch so the anchor script also commits to them.
+	sprouts := assetRoot.CommittedAssets()
+	sprouts[0].UnknownOddTypes = tlv.TypeMap{101: {0, 1}, 103: {2}}
+	assetRoot, err := commitment.FromAssets(&assetRoot.Version, sprouts...)
+	require.NoError(t, err)
 
 	// Update the pkScript of the anchor output in the genesis packet to
 	// make sure the validation doesn't fail when reading the batch from the

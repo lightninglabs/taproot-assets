@@ -2408,7 +2408,9 @@ func (a *AssetStore) upsertAssetProof(ctx context.Context,
 	// it to update the proof. We could do this in one query, this gave
 	// issues with a postgresql backend. See:
 	// https://github.com/lightninglabs/taproot-assets/issues/951
+	id := proof.Asset.ID()
 	dbAssetIds, err := db.FetchAssetID(ctx, FetchAssetID{
+		GenesisAssetID:   id[:],
 		TweakedScriptKey: scriptKeyBytes,
 		Outpoint:         outpointBytes,
 	})
@@ -2417,9 +2419,20 @@ func (a *AssetStore) upsertAssetProof(ctx context.Context,
 	}
 
 	// We should not have more than one `asset_id`.
-	if len(dbAssetIds) > 1 {
+	if len(dbAssetIds) != 1 {
 		return fmt.Errorf("expected 1 asset id, found %d with asset "+
 			"ids %v", len(dbAssetIds), dbAssetIds)
+	}
+
+	if len(proof.Asset.UnknownOddTypes) > 0 {
+		raw, err := encodeOddTypes(proof.Asset.UnknownOddTypes)
+		if err != nil {
+			return err
+		}
+		_, err = restoreOddTypes(ctx, db, dbAssetIds[0], raw)
+		if err != nil {
+			return err
+		}
 	}
 
 	indexedProof, err := NewIndexedProofFile(proof.Blob)

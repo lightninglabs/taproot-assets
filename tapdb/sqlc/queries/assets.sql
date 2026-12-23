@@ -244,9 +244,9 @@ RETURNING gen_asset_id;
 INSERT INTO assets (
     genesis_id, version, script_key_id, asset_group_witness_id, script_version, 
     amount, lock_time, relative_lock_time, anchor_utxo_id, spent,
-    split_commitment_root_hash, split_commitment_root_value
+    split_commitment_root_hash, split_commitment_root_value, unknown_odd_types
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
 )
 ON CONFLICT (genesis_id, script_key_id, anchor_utxo_id)
     -- This is a NOP, anchor_utxo_id is one of the unique fields that caused the
@@ -293,7 +293,7 @@ WITH genesis_info AS (
     WHERE wit.gen_asset_id IN (SELECT gen_asset_id FROM genesis_info)
 )
 SELECT 
-    version,
+    version, assets.unknown_odd_types,
     sqlc.embed(script_keys),
     sqlc.embed(internal_keys),
     key_group_info.tapscript_root, 
@@ -860,13 +860,16 @@ SET block_height = $2, block_hash = $3, tx_index = $4
 WHERE txn_id in (SELECT txn_id FROM target_txn);
 
 -- name: FetchAssetID :many
-SELECT asset_id
+SELECT assets.asset_id
     FROM assets
+    JOIN genesis_assets g ON g.gen_asset_id = assets.genesis_id
     JOIN script_keys 
         ON assets.script_key_id = script_keys.script_key_id
     JOIN managed_utxos utxos
         ON assets.anchor_utxo_id = utxos.utxo_id
     WHERE
+        (g.asset_id = sqlc.narg('genesis_asset_id')
+            OR sqlc.narg('genesis_asset_id') IS NULL) AND
         (script_keys.tweaked_script_key = sqlc.narg('tweaked_script_key')
             OR sqlc.narg('tweaked_script_key') IS NULL)
         AND (utxos.outpoint = sqlc.narg('outpoint')

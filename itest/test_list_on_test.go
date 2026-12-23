@@ -6,6 +6,10 @@ import "github.com/lightninglabs/taproot-assets/proof"
 
 var allTestCases = []*testCase{
 	{
+		name: "asset unknown odd tlv persistence",
+		test: testAssetOddTLV,
+	},
+	{
 		name: "psbt stxo exclusion proofs",
 		test: testPsbtSTXOExclusionProofs,
 	},

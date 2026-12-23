@@ -6,11 +6,40 @@ import (
 	"testing"
 
 	"github.com/lightninglabs/taproot-assets/asset"
+	"github.com/lightninglabs/taproot-assets/commitment"
 	"github.com/lightninglabs/taproot-assets/proof"
 	"github.com/lightninglabs/taproot-assets/tapdb/sqlc"
 	"github.com/lightningnetwork/lnd/tlv"
 	"github.com/stretchr/testify/require"
 )
+
+func TestAssetOddTypes(t *testing.T) {
+	ctx := context.Background()
+	for _, v := range []asset.Version{asset.V0, asset.V1} {
+		store := NewDbHandle(t).AssetStore
+		a := randAsset(t, withAssetVersionGen(&v))
+		a.UnknownOddTypes = tlv.TypeMap{
+			101: {0, 255, 42}, 1001: {}, 99999: {1},
+		}
+		p := createTestProofWithAnchor(t, a, 0)
+		verified, err := proof.VerifyAnnotatedProofsWithVerifier(ctx,
+			snapshotVerifier{snapshot: p.AssetSnapshot},
+			proof.MockVerifierCtx, p,
+		)
+		require.NoError(t, err)
+		err = store.ImportVerifiedProofs(ctx, false, verified...)
+		require.NoError(t, err)
+		rows, err := store.FetchAllAssets(ctx, false, false, nil)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.Equal(t, a.UnknownOddTypes, rows[0].UnknownOddTypes)
+		want, err := a.Leaf()
+		require.NoError(t, err)
+		got, err := rows[0].Asset.Leaf()
+		require.NoError(t, err)
+		require.Equal(t, want.NodeHash(), got.NodeHash())
+	}
+}
 
 func TestOddTypeCodec(t *testing.T) {
 	raw, err := encodeOddTypes(nil)
@@ -174,4 +203,40 @@ func TestMigration78OddTypes(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx,
 		"SELECT unknown_odd_types FROM assets").Scan(&data))
 	require.Nil(t, data)
+	_, err = store.StoreReceivedProofs(ctx, verified...)
+	require.NoError(t, err)
+	check()
+	clear()
+	err = store.ImportVerifiedProofs(ctx, true, verified...)
+	require.NoError(t, err)
+	check()
+}
+
+func TestOddTypesReopen(t *testing.T) {
+	ctx := context.Background()
+	db := NewTestSqliteDB(t)
+	_, store := newAssetStoreFromDB(db.BaseDB)
+	ann, p := oddProof(t)
+	verified, err := proof.VerifyAnnotatedProofsWithVerifier(ctx,
+		snapshotVerifier{snapshot: ann.AssetSnapshot},
+		proof.MockVerifierCtx, ann)
+	require.NoError(t, err)
+	err = store.ImportVerifiedProofs(ctx, false, verified...)
+	require.NoError(t, err)
+	require.NoError(t, db.DB.Close())
+	reopened := NewTestSqliteDbHandleFromPath(t, db.cfg.DatabaseFileName)
+	_, store = newAssetStoreFromDB(reopened.BaseDB)
+	// Asset listing must not need a proof archive.
+	_, err = reopened.ExecContext(ctx, "DELETE FROM asset_proofs")
+	require.NoError(t, err)
+	rows, err := store.FetchAllAssets(ctx, false, false, nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, p.Asset.UnknownOddTypes, rows[0].UnknownOddTypes)
+	root, err := commitment.FromAssets(
+		&ann.ScriptRoot.Version, rows[0].Asset,
+	)
+	require.NoError(t, err)
+	require.Equal(t, ann.ScriptRoot.TapscriptRoot(nil),
+		root.TapscriptRoot(nil))
 }

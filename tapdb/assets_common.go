@@ -302,7 +302,18 @@ func upsertAssetsWithGenesis(ctx context.Context, q UpsertAssetStore,
 				err)
 		}
 
+		odd, err := encodeOddTypes(a.UnknownOddTypes)
+		if err != nil {
+			return 0, nil, err
+		}
 		if len(existingAssets) > 0 {
+			if len(odd) > 0 && anchorUtxoID.Valid {
+				_, err = restoreOddTypes(ctx, q,
+					existingAssets[0].AssetPrimaryKey, odd)
+				if err != nil {
+					return 0, nil, err
+				}
+			}
 			assetIDs[idx] = existingAssets[0].AssetPrimaryKey
 			continue
 		}
@@ -322,6 +333,7 @@ func upsertAssetsWithGenesis(ctx context.Context, q UpsertAssetStore,
 		// With all the dependent data inserted, we can now insert the
 		// base asset information itself.
 		assetIDs[idx], err = q.UpsertAsset(ctx, sqlc.UpsertAssetParams{
+			UnknownOddTypes:          odd,
 			GenesisID:                genAssetID,
 			Version:                  int32(a.Version),
 			ScriptKeyID:              scriptKeyID,

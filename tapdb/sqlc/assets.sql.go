@@ -633,26 +633,30 @@ func (q *Queries) FetchAllAssetMeta(ctx context.Context) ([]FetchAllAssetMetaRow
 }
 
 const FetchAssetID = `-- name: FetchAssetID :many
-SELECT asset_id
+SELECT assets.asset_id
     FROM assets
+    JOIN genesis_assets g ON g.gen_asset_id = assets.genesis_id
     JOIN script_keys 
         ON assets.script_key_id = script_keys.script_key_id
     JOIN managed_utxos utxos
         ON assets.anchor_utxo_id = utxos.utxo_id
     WHERE
-        (script_keys.tweaked_script_key = $1
-            OR $1 IS NULL)
-        AND (utxos.outpoint = $2
+        (g.asset_id = $1
+            OR $1 IS NULL) AND
+        (script_keys.tweaked_script_key = $2
             OR $2 IS NULL)
+        AND (utxos.outpoint = $3
+            OR $3 IS NULL)
 `
 
 type FetchAssetIDParams struct {
+	GenesisAssetID   []byte
 	TweakedScriptKey []byte
 	Outpoint         []byte
 }
 
 func (q *Queries) FetchAssetID(ctx context.Context, arg FetchAssetIDParams) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, FetchAssetID, arg.TweakedScriptKey, arg.Outpoint)
+	rows, err := q.db.QueryContext(ctx, FetchAssetID, arg.GenesisAssetID, arg.TweakedScriptKey, arg.Outpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -1262,7 +1266,7 @@ WITH genesis_info AS (
     WHERE wit.gen_asset_id IN (SELECT gen_asset_id FROM genesis_info)
 )
 SELECT 
-    version,
+    version, assets.unknown_odd_types,
     script_keys.script_key_id, script_keys.internal_key_id, script_keys.tweaked_script_key, script_keys.tweak, script_keys.key_type,
     internal_keys.key_id, internal_keys.raw_key, internal_keys.key_family, internal_keys.key_index,
     key_group_info.tapscript_root, 
@@ -1291,6 +1295,7 @@ JOIN internal_keys
 
 type FetchAssetsForBatchRow struct {
 	Version            int32
+	UnknownOddTypes    []byte
 	ScriptKey          ScriptKey
 	InternalKey        InternalKey
 	TapscriptRoot      []byte
@@ -1328,6 +1333,7 @@ func (q *Queries) FetchAssetsForBatch(ctx context.Context, rawKey []byte) ([]Fet
 		var i FetchAssetsForBatchRow
 		if err := rows.Scan(
 			&i.Version,
+			&i.UnknownOddTypes,
 			&i.ScriptKey.ScriptKeyID,
 			&i.ScriptKey.InternalKeyID,
 			&i.ScriptKey.TweakedScriptKey,
@@ -3775,9 +3781,9 @@ const UpsertAsset = `-- name: UpsertAsset :one
 INSERT INTO assets (
     genesis_id, version, script_key_id, asset_group_witness_id, script_version, 
     amount, lock_time, relative_lock_time, anchor_utxo_id, spent,
-    split_commitment_root_hash, split_commitment_root_value
+    split_commitment_root_hash, split_commitment_root_value, unknown_odd_types
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
 )
 ON CONFLICT (genesis_id, script_key_id, anchor_utxo_id)
     -- This is a NOP, anchor_utxo_id is one of the unique fields that caused the
@@ -3799,6 +3805,7 @@ type UpsertAssetParams struct {
 	Spent                    bool
 	SplitCommitmentRootHash  []byte
 	SplitCommitmentRootValue sql.NullInt64
+	UnknownOddTypes          []byte
 }
 
 func (q *Queries) UpsertAsset(ctx context.Context, arg UpsertAssetParams) (int64, error) {
@@ -3815,6 +3822,7 @@ func (q *Queries) UpsertAsset(ctx context.Context, arg UpsertAssetParams) (int64
 		arg.Spent,
 		arg.SplitCommitmentRootHash,
 		arg.SplitCommitmentRootValue,
+		arg.UnknownOddTypes,
 	)
 	var asset_id int64
 	err := row.Scan(&asset_id)
