@@ -1957,6 +1957,20 @@ func TestMigration65BackfillPagesLargeTables(t *testing.T) {
 	require.NoError(t, rows.Close())
 }
 
+// seedLegacyAssets temporarily supplies the column the current writer
+// expects. Drop it before upgrading to reproduce the pre-77 data loss.
+func seedLegacyAssets(t *testing.T, db *BaseDB, seed func()) {
+	t.Helper()
+
+	_, err := db.Exec(
+		"ALTER TABLE assets ADD COLUMN unknown_odd_types BYTEA",
+	)
+	require.NoError(t, err)
+	seed()
+	_, err = db.Exec("ALTER TABLE assets DROP COLUMN unknown_odd_types")
+	require.NoError(t, err)
+}
+
 // TestMigration72BackfillsProofProvenance exercises the real upgrade boundary:
 // migration 71 has created an empty reverse index, a legacy/raw write leaves
 // its row unindexed, and migration 72 derives the index before startup.
@@ -1965,14 +1979,16 @@ func TestMigration72BackfillsProofProvenance(t *testing.T) {
 
 	ctx := context.Background()
 	db := NewTestDBWithVersion(t, 71)
-	_, assetStore := newAssetStoreFromDB(db.BaseDB)
+	seedLegacyAssets(t, db.BaseDB, func() {
+		_, assetStore := newAssetStoreFromDB(db.BaseDB)
 
-	assetGen := newAssetGenerator(t, 1, 1)
-	assetGen.genAssets(t, assetStore, []assetDesc{{
-		assetGen:    assetGen.assetGens[0],
-		anchorPoint: assetGen.anchorPoints[0],
-		amt:         10,
-	}})
+		assetGen := newAssetGenerator(t, 1, 1)
+		assetGen.genAssets(t, assetStore, []assetDesc{{
+			assetGen:    assetGen.assetGens[0],
+			anchorPoint: assetGen.anchorPoints[0],
+			amt:         10,
+		}})
+	})
 
 	var (
 		assetID int64
@@ -2021,18 +2037,20 @@ func TestMigration72SkipsUndecodableProofs(t *testing.T) {
 
 	ctx := context.Background()
 	db := NewTestDBWithVersion(t, 71)
-	_, assetStore := newAssetStoreFromDB(db.BaseDB)
+	seedLegacyAssets(t, db.BaseDB, func() {
+		_, assetStore := newAssetStoreFromDB(db.BaseDB)
 
-	assetGen := newAssetGenerator(t, 2, 1)
-	assetGen.genAssets(t, assetStore, []assetDesc{{
-		assetGen:    assetGen.assetGens[0],
-		anchorPoint: assetGen.anchorPoints[0],
-		amt:         10,
-	}, {
-		assetGen:    assetGen.assetGens[1],
-		anchorPoint: assetGen.anchorPoints[1],
-		amt:         10,
-	}})
+		assetGen := newAssetGenerator(t, 2, 1)
+		assetGen.genAssets(t, assetStore, []assetDesc{{
+			assetGen:    assetGen.assetGens[0],
+			anchorPoint: assetGen.anchorPoints[0],
+			amt:         10,
+		}, {
+			assetGen:    assetGen.assetGens[1],
+			anchorPoint: assetGen.anchorPoints[1],
+			amt:         10,
+		}})
+	})
 
 	type storedProof struct {
 		proofID int64

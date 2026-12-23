@@ -896,6 +896,13 @@ func dbAssetsToChainAssets(dbAssets []ConfirmedAsset, witnesses assetWitnesses,
 				"%w", err)
 		}
 
+		assetSprout.UnknownOddTypes, err = decodeOddTypes(
+			sprout.UnknownOddTypes,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("decode asset odd TLVs: %w", err)
+		}
+
 		// We cannot use 0 as the amount when creating a new asset with
 		// the New function above. But if this is a tombstone asset, we
 		// actually have to set the amount to 0.

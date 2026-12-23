@@ -520,7 +520,8 @@ SELECT
     utxos.lease_owner AS anchor_lease_owner,
     utxos.lease_expiry AS anchor_lease_expiry,
     utxo_internal_keys.raw_key AS anchor_internal_key,
-    split_commitment_root_hash, split_commitment_root_value
+    split_commitment_root_hash, split_commitment_root_value,
+    assets.unknown_odd_types
 FROM assets
 JOIN genesis_info_view
     ON assets.genesis_id = genesis_info_view.gen_asset_id AND
@@ -615,7 +616,7 @@ AND COALESCE(script_keys.key_type, 0) IN
     (sqlc.slice('script_key_type')/*SLICE:script_key_type*/);
 
 -- name: AllAssets :many
-SELECT * 
+SELECT *
 FROM assets;
 
 -- name: AssetsInBatch :many
@@ -1445,3 +1446,63 @@ WHERE asset_id = (SELECT asset_id FROM target_asset)
         AND claimant_txn.block_hash IS NOT NULL
   )
 RETURNING assets.asset_id;
+
+-- name: LegacyAssetsForMigration :many
+-- Migrations 50 and 51 run before the odd record column exists.
+SELECT
+    assets.asset_id AS asset_primary_key,
+    assets.genesis_id, assets.version, spent,
+    sqlc.embed(script_keys),
+    sqlc.embed(internal_keys),
+    key_group_info_view.tapscript_root,
+    key_group_info_view.witness_stack,
+    key_group_info_view.tweaked_group_key,
+    key_group_info_view.raw_key AS group_key_raw,
+    key_group_info_view.key_family AS group_key_family,
+    key_group_info_view.key_index AS group_key_index,
+    script_version, amount, lock_time, relative_lock_time,
+    genesis_info_view.asset_id AS asset_id,
+    genesis_info_view.asset_tag,
+    genesis_info_view.meta_hash,
+    genesis_info_view.output_index AS genesis_output_index,
+    genesis_info_view.asset_type,
+    genesis_info_view.prev_out AS genesis_prev_out,
+    txns.raw_tx AS anchor_tx,
+    txns.txid AS anchor_txid,
+    txns.block_hash AS anchor_block_hash,
+    txns.block_height AS anchor_block_height,
+    utxos.outpoint AS anchor_outpoint,
+    utxos.tapscript_sibling AS anchor_tapscript_sibling,
+    utxos.merkle_root AS anchor_merkle_root,
+    utxos.taproot_asset_root AS anchor_taproot_asset_root,
+    utxos.root_version AS anchor_commitment_version,
+    utxos.lease_owner AS anchor_lease_owner,
+    utxos.lease_expiry AS anchor_lease_expiry,
+    utxo_internal_keys.raw_key AS anchor_internal_key,
+    split_commitment_root_hash, split_commitment_root_value,
+    CAST(NULL AS BYTEA) AS unknown_odd_types
+FROM assets
+JOIN genesis_info_view ON assets.genesis_id = genesis_info_view.gen_asset_id
+LEFT JOIN key_group_info_view ON assets.genesis_id = key_group_info_view.gen_asset_id
+JOIN script_keys ON assets.script_key_id = script_keys.script_key_id
+JOIN internal_keys ON script_keys.internal_key_id = internal_keys.key_id
+JOIN managed_utxos utxos ON assets.anchor_utxo_id = utxos.utxo_id
+JOIN internal_keys utxo_internal_keys ON utxos.internal_key_id = utxo_internal_keys.key_id
+JOIN chain_txns txns ON utxos.txn_id = txns.txn_id
+ORDER BY assets.asset_id;
+
+-- name: FetchOddTypeCandidates :many
+SELECT p.proof_id, p.proof_file, a.asset_id, g.asset_id AS genesis_asset_id,
+       sk.tweaked_script_key, u.outpoint, u.taproot_asset_root
+FROM asset_proofs p
+JOIN assets a ON p.asset_id = a.asset_id
+JOIN genesis_assets g ON a.genesis_id = g.gen_asset_id
+JOIN script_keys sk ON a.script_key_id = sk.script_key_id
+JOIN managed_utxos u ON a.anchor_utxo_id = u.utxo_id
+WHERE p.proof_id > @after_proof_id AND a.unknown_odd_types IS NULL
+ORDER BY p.proof_id
+LIMIT @row_limit;
+
+-- name: RestoreAssetOddTypes :execrows
+UPDATE assets SET unknown_odd_types = @unknown_odd_types
+WHERE asset_id = @asset_id AND unknown_odd_types IS NULL;

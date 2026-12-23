@@ -25,6 +25,10 @@ import (
 // UpsertAssetStore is a sub-set of the main sqlc.Querier interface that
 // contains methods related to inserting/updating assets.
 type UpsertAssetStore interface {
+	// RestoreAssetOddTypes fills missing records on an existing row.
+	RestoreAssetOddTypes(context.Context,
+		sqlc.RestoreAssetOddTypesParams) (int64, error)
+
 	// UpsertGenesisPoint inserts a new or updates an existing genesis point
 	// on disk, and returns the primary key.
 	UpsertGenesisPoint(ctx context.Context, prevOut []byte) (int64, error)

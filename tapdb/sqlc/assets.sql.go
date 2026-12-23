@@ -13,7 +13,7 @@ import (
 )
 
 const AllAssets = `-- name: AllAssets :many
-SELECT asset_id, genesis_id, version, script_key_id, asset_group_witness_id, script_version, amount, lock_time, relative_lock_time, split_commitment_root_hash, split_commitment_root_value, anchor_utxo_id, spent 
+SELECT asset_id, genesis_id, version, script_key_id, asset_group_witness_id, script_version, amount, lock_time, relative_lock_time, split_commitment_root_hash, split_commitment_root_value, anchor_utxo_id, spent, unknown_odd_types
 FROM assets
 `
 
@@ -40,6 +40,7 @@ func (q *Queries) AllAssets(ctx context.Context) ([]Asset, error) {
 			&i.SplitCommitmentRootValue,
 			&i.AnchorUtxoID,
 			&i.Spent,
+			&i.UnknownOddTypes,
 		); err != nil {
 			return nil, err
 		}
@@ -197,7 +198,7 @@ func (q *Queries) AnchorPendingAssets(ctx context.Context, arg AnchorPendingAsse
 }
 
 const AssetsByGenesisPoint = `-- name: AssetsByGenesisPoint :many
-SELECT assets.asset_id, assets.genesis_id, version, script_key_id, asset_group_witness_id, script_version, amount, lock_time, relative_lock_time, split_commitment_root_hash, split_commitment_root_value, anchor_utxo_id, spent, gen_asset_id, genesis_assets.asset_id, asset_tag, meta_data_id, output_index, asset_type, genesis_point_id, genesis_points.genesis_id, prev_out, anchor_tx_id
+SELECT assets.asset_id, assets.genesis_id, version, script_key_id, asset_group_witness_id, script_version, amount, lock_time, relative_lock_time, split_commitment_root_hash, split_commitment_root_value, anchor_utxo_id, spent, unknown_odd_types, gen_asset_id, genesis_assets.asset_id, asset_tag, meta_data_id, output_index, asset_type, genesis_point_id, genesis_points.genesis_id, prev_out, anchor_tx_id
 FROM assets 
 JOIN genesis_assets 
     ON assets.genesis_id = genesis_assets.gen_asset_id
@@ -220,6 +221,7 @@ type AssetsByGenesisPointRow struct {
 	SplitCommitmentRootValue sql.NullInt64
 	AnchorUtxoID             sql.NullInt64
 	Spent                    bool
+	UnknownOddTypes          []byte
 	GenAssetID               int64
 	AssetID_2                []byte
 	AssetTag                 string
@@ -255,6 +257,7 @@ func (q *Queries) AssetsByGenesisPoint(ctx context.Context, prevOut []byte) ([]A
 			&i.SplitCommitmentRootValue,
 			&i.AnchorUtxoID,
 			&i.Spent,
+			&i.UnknownOddTypes,
 			&i.GenAssetID,
 			&i.AssetID_2,
 			&i.AssetTag,
@@ -1177,7 +1180,7 @@ func (q *Queries) FetchAssetWitnesses(ctx context.Context, assetIds []int64) ([]
 }
 
 const FetchAssetsByAnchorTx = `-- name: FetchAssetsByAnchorTx :many
-SELECT asset_id, genesis_id, version, script_key_id, asset_group_witness_id, script_version, amount, lock_time, relative_lock_time, split_commitment_root_hash, split_commitment_root_value, anchor_utxo_id, spent
+SELECT asset_id, genesis_id, version, script_key_id, asset_group_witness_id, script_version, amount, lock_time, relative_lock_time, split_commitment_root_hash, split_commitment_root_value, anchor_utxo_id, spent, unknown_odd_types
 FROM assets
 WHERE anchor_utxo_id = $1
 `
@@ -1205,6 +1208,7 @@ func (q *Queries) FetchAssetsByAnchorTx(ctx context.Context, anchorUtxoID sql.Nu
 			&i.SplitCommitmentRootValue,
 			&i.AnchorUtxoID,
 			&i.Spent,
+			&i.UnknownOddTypes,
 		); err != nil {
 			return nil, err
 		}
@@ -2111,6 +2115,65 @@ func (q *Queries) FetchMintingBatchesByInverseState(ctx context.Context, batchSt
 	return items, nil
 }
 
+const FetchOddTypeCandidates = `-- name: FetchOddTypeCandidates :many
+SELECT p.proof_id, p.proof_file, a.asset_id, g.asset_id AS genesis_asset_id,
+       sk.tweaked_script_key, u.outpoint, u.taproot_asset_root
+FROM asset_proofs p
+JOIN assets a ON p.asset_id = a.asset_id
+JOIN genesis_assets g ON a.genesis_id = g.gen_asset_id
+JOIN script_keys sk ON a.script_key_id = sk.script_key_id
+JOIN managed_utxos u ON a.anchor_utxo_id = u.utxo_id
+WHERE p.proof_id > $1 AND a.unknown_odd_types IS NULL
+ORDER BY p.proof_id
+LIMIT $2
+`
+
+type FetchOddTypeCandidatesParams struct {
+	AfterProofID int64
+	RowLimit     int32
+}
+
+type FetchOddTypeCandidatesRow struct {
+	ProofID          int64
+	ProofFile        []byte
+	AssetID          int64
+	GenesisAssetID   []byte
+	TweakedScriptKey []byte
+	Outpoint         []byte
+	TaprootAssetRoot []byte
+}
+
+func (q *Queries) FetchOddTypeCandidates(ctx context.Context, arg FetchOddTypeCandidatesParams) ([]FetchOddTypeCandidatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, FetchOddTypeCandidates, arg.AfterProofID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FetchOddTypeCandidatesRow
+	for rows.Next() {
+		var i FetchOddTypeCandidatesRow
+		if err := rows.Scan(
+			&i.ProofID,
+			&i.ProofFile,
+			&i.AssetID,
+			&i.GenesisAssetID,
+			&i.TweakedScriptKey,
+			&i.Outpoint,
+			&i.TaprootAssetRoot,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const FetchOrphanManagedUTXOs = `-- name: FetchOrphanManagedUTXOs :many
 SELECT
     utxos.utxo_id, utxos.outpoint, utxos.amt_sats, utxos.internal_key_id, utxos.taproot_asset_root, utxos.tapscript_sibling, utxos.merkle_root, utxos.txn_id, utxos.lease_owner, utxos.lease_expiry, utxos.root_version, utxos.swept_txn_id,
@@ -2796,6 +2859,159 @@ func (q *Queries) InsertAssetSeedlingIntoBatch(ctx context.Context, arg InsertAs
 	return err
 }
 
+const LegacyAssetsForMigration = `-- name: LegacyAssetsForMigration :many
+SELECT
+    assets.asset_id AS asset_primary_key,
+    assets.genesis_id, assets.version, spent,
+    script_keys.script_key_id, script_keys.internal_key_id, script_keys.tweaked_script_key, script_keys.tweak, script_keys.key_type,
+    internal_keys.key_id, internal_keys.raw_key, internal_keys.key_family, internal_keys.key_index,
+    key_group_info_view.tapscript_root,
+    key_group_info_view.witness_stack,
+    key_group_info_view.tweaked_group_key,
+    key_group_info_view.raw_key AS group_key_raw,
+    key_group_info_view.key_family AS group_key_family,
+    key_group_info_view.key_index AS group_key_index,
+    script_version, amount, lock_time, relative_lock_time,
+    genesis_info_view.asset_id AS asset_id,
+    genesis_info_view.asset_tag,
+    genesis_info_view.meta_hash,
+    genesis_info_view.output_index AS genesis_output_index,
+    genesis_info_view.asset_type,
+    genesis_info_view.prev_out AS genesis_prev_out,
+    txns.raw_tx AS anchor_tx,
+    txns.txid AS anchor_txid,
+    txns.block_hash AS anchor_block_hash,
+    txns.block_height AS anchor_block_height,
+    utxos.outpoint AS anchor_outpoint,
+    utxos.tapscript_sibling AS anchor_tapscript_sibling,
+    utxos.merkle_root AS anchor_merkle_root,
+    utxos.taproot_asset_root AS anchor_taproot_asset_root,
+    utxos.root_version AS anchor_commitment_version,
+    utxos.lease_owner AS anchor_lease_owner,
+    utxos.lease_expiry AS anchor_lease_expiry,
+    utxo_internal_keys.raw_key AS anchor_internal_key,
+    split_commitment_root_hash, split_commitment_root_value,
+    CAST(NULL AS BYTEA) AS unknown_odd_types
+FROM assets
+JOIN genesis_info_view ON assets.genesis_id = genesis_info_view.gen_asset_id
+LEFT JOIN key_group_info_view ON assets.genesis_id = key_group_info_view.gen_asset_id
+JOIN script_keys ON assets.script_key_id = script_keys.script_key_id
+JOIN internal_keys ON script_keys.internal_key_id = internal_keys.key_id
+JOIN managed_utxos utxos ON assets.anchor_utxo_id = utxos.utxo_id
+JOIN internal_keys utxo_internal_keys ON utxos.internal_key_id = utxo_internal_keys.key_id
+JOIN chain_txns txns ON utxos.txn_id = txns.txn_id
+ORDER BY assets.asset_id
+`
+
+type LegacyAssetsForMigrationRow struct {
+	AssetPrimaryKey          int64
+	GenesisID                int64
+	Version                  int32
+	Spent                    bool
+	ScriptKey                ScriptKey
+	InternalKey              InternalKey
+	TapscriptRoot            []byte
+	WitnessStack             []byte
+	TweakedGroupKey          []byte
+	GroupKeyRaw              []byte
+	GroupKeyFamily           sql.NullInt32
+	GroupKeyIndex            sql.NullInt32
+	ScriptVersion            int32
+	Amount                   int64
+	LockTime                 sql.NullInt32
+	RelativeLockTime         sql.NullInt32
+	AssetID                  []byte
+	AssetTag                 string
+	MetaHash                 []byte
+	GenesisOutputIndex       int32
+	AssetType                int16
+	GenesisPrevOut           []byte
+	AnchorTx                 []byte
+	AnchorTxid               []byte
+	AnchorBlockHash          []byte
+	AnchorBlockHeight        sql.NullInt32
+	AnchorOutpoint           []byte
+	AnchorTapscriptSibling   []byte
+	AnchorMerkleRoot         []byte
+	AnchorTaprootAssetRoot   []byte
+	AnchorCommitmentVersion  sql.NullInt16
+	AnchorLeaseOwner         []byte
+	AnchorLeaseExpiry        sql.NullTime
+	AnchorInternalKey        []byte
+	SplitCommitmentRootHash  []byte
+	SplitCommitmentRootValue sql.NullInt64
+	UnknownOddTypes          []byte
+}
+
+// Migrations 50 and 51 run before the odd record column exists.
+func (q *Queries) LegacyAssetsForMigration(ctx context.Context) ([]LegacyAssetsForMigrationRow, error) {
+	rows, err := q.db.QueryContext(ctx, LegacyAssetsForMigration)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LegacyAssetsForMigrationRow
+	for rows.Next() {
+		var i LegacyAssetsForMigrationRow
+		if err := rows.Scan(
+			&i.AssetPrimaryKey,
+			&i.GenesisID,
+			&i.Version,
+			&i.Spent,
+			&i.ScriptKey.ScriptKeyID,
+			&i.ScriptKey.InternalKeyID,
+			&i.ScriptKey.TweakedScriptKey,
+			&i.ScriptKey.Tweak,
+			&i.ScriptKey.KeyType,
+			&i.InternalKey.KeyID,
+			&i.InternalKey.RawKey,
+			&i.InternalKey.KeyFamily,
+			&i.InternalKey.KeyIndex,
+			&i.TapscriptRoot,
+			&i.WitnessStack,
+			&i.TweakedGroupKey,
+			&i.GroupKeyRaw,
+			&i.GroupKeyFamily,
+			&i.GroupKeyIndex,
+			&i.ScriptVersion,
+			&i.Amount,
+			&i.LockTime,
+			&i.RelativeLockTime,
+			&i.AssetID,
+			&i.AssetTag,
+			&i.MetaHash,
+			&i.GenesisOutputIndex,
+			&i.AssetType,
+			&i.GenesisPrevOut,
+			&i.AnchorTx,
+			&i.AnchorTxid,
+			&i.AnchorBlockHash,
+			&i.AnchorBlockHeight,
+			&i.AnchorOutpoint,
+			&i.AnchorTapscriptSibling,
+			&i.AnchorMerkleRoot,
+			&i.AnchorTaprootAssetRoot,
+			&i.AnchorCommitmentVersion,
+			&i.AnchorLeaseOwner,
+			&i.AnchorLeaseExpiry,
+			&i.AnchorInternalKey,
+			&i.SplitCommitmentRootHash,
+			&i.SplitCommitmentRootValue,
+			&i.UnknownOddTypes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const MarkAssetProofProvenanceIndexed = `-- name: MarkAssetProofProvenanceIndexed :exec
 UPDATE asset_proofs
 SET provenance_indexed = TRUE
@@ -3109,7 +3325,8 @@ SELECT
     utxos.lease_owner AS anchor_lease_owner,
     utxos.lease_expiry AS anchor_lease_expiry,
     utxo_internal_keys.raw_key AS anchor_internal_key,
-    split_commitment_root_hash, split_commitment_root_value
+    split_commitment_root_hash, split_commitment_root_value,
+    assets.unknown_odd_types
 FROM assets
 JOIN genesis_info_view
     ON assets.genesis_id = genesis_info_view.gen_asset_id AND
@@ -3238,6 +3455,7 @@ type QueryAssetsRow struct {
 	AnchorInternalKey        []byte
 	SplitCommitmentRootHash  []byte
 	SplitCommitmentRootValue sql.NullInt64
+	UnknownOddTypes          []byte
 }
 
 // We use a LEFT JOIN here as not every asset has a group key, so this'll
@@ -3341,6 +3559,7 @@ func (q *Queries) QueryAssets(ctx context.Context, arg QueryAssetsParams) ([]Que
 			&i.AnchorInternalKey,
 			&i.SplitCommitmentRootHash,
 			&i.SplitCommitmentRootValue,
+			&i.UnknownOddTypes,
 		); err != nil {
 			return nil, err
 		}
@@ -3353,6 +3572,24 @@ func (q *Queries) QueryAssets(ctx context.Context, arg QueryAssetsParams) ([]Que
 		return nil, err
 	}
 	return items, nil
+}
+
+const RestoreAssetOddTypes = `-- name: RestoreAssetOddTypes :execrows
+UPDATE assets SET unknown_odd_types = $1
+WHERE asset_id = $2 AND unknown_odd_types IS NULL
+`
+
+type RestoreAssetOddTypesParams struct {
+	UnknownOddTypes []byte
+	AssetID         int64
+}
+
+func (q *Queries) RestoreAssetOddTypes(ctx context.Context, arg RestoreAssetOddTypesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, RestoreAssetOddTypes, arg.UnknownOddTypes, arg.AssetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const SetAssetSpent = `-- name: SetAssetSpent :one
