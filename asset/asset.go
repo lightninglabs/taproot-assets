@@ -1968,6 +1968,15 @@ func (a *Asset) UpdateTxWitness(prevWitnessIndex int,
 func (a *Asset) Copy() *Asset {
 	assetCopy := *a
 
+	if a.UnknownOddTypes != nil {
+		assetCopy.UnknownOddTypes = make(
+			tlv.TypeMap, len(a.UnknownOddTypes),
+		)
+		for typ, value := range a.UnknownOddTypes {
+			assetCopy.UnknownOddTypes[typ] = bytes.Clone(value)
+		}
+	}
+
 	assetCopy.PrevWitnesses = make([]Witness, len(a.PrevWitnesses))
 	for idx := range a.PrevWitnesses {
 		witness := a.PrevWitnesses[idx]
