@@ -2635,9 +2635,13 @@ func (f *FundingController) fundingAssetGroupKey(ctx context.Context,
 func (f *FundingController) channelAcceptor(_ context.Context,
 	req *lndclient.AcceptorRequest) (*lndclient.AcceptorResponse, error) {
 
-	// Avoid nil pointer dereference.
+	// lnd leaves the commitment type unset for channel types it can't map.
+	// Such channels are rejected.
 	if req.CommitmentType == nil {
-		return nil, fmt.Errorf("commitment type is required")
+		return &lndclient.AcceptorResponse{
+			Accept: false,
+			Error:  "unsupported channel type",
+		}, nil
 	}
 
 	// Ignore any non-asset channels, just accept them.
