@@ -17,7 +17,7 @@ require (
 	github.com/btcsuite/btcd/wire/v2 v2.0.2
 	github.com/btcsuite/btclog v1.0.0
 	github.com/btcsuite/btclog/v2 v2.0.1-0.20250728225537-6090e87c6c5b
-	github.com/btcsuite/btcwallet v0.19.1
+	github.com/btcsuite/btcwallet v0.19.2-0.20261221124314-934764c93bf6
 	github.com/btcsuite/btcwallet/wallet/txsizes v1.4.0
 	github.com/btcsuite/btcwallet/wtxmgr v1.7.0
 	github.com/caddyserver/certmagic v0.17.2
@@ -45,7 +45,7 @@ require (
 	github.com/lightningnetwork/lnd/fn/v2 v2.0.10
 	github.com/lightningnetwork/lnd/ticker v1.2.0
 	github.com/lightningnetwork/lnd/tlv v1.4.2
-	github.com/lightningnetwork/lnd/tor v1.2.1
+	github.com/lightningnetwork/lnd/tor v1.2.2
 	github.com/ory/dockertest/v3 v3.10.0
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 	github.com/prometheus/client_golang v1.23.2
@@ -135,7 +135,7 @@ require (
 	github.com/lightninglabs/gozmq v0.0.0-20191113021534-d20a764486bf // indirect
 	github.com/lightninglabs/lightning-node-connect/gbn v1.0.2-0.20250610182311-2f1d46ef18b7 // indirect
 	github.com/lightninglabs/lightning-node-connect/mailbox v1.0.2-0.20250610182311-2f1d46ef18b7 // indirect
-	github.com/lightninglabs/neutrino v0.18.1-0.20261212221151-3eaad906eb66 // indirect
+	github.com/lightninglabs/neutrino v0.18.1-0.20261221194936-dd18d568d719 // indirect
 	github.com/lightningnetwork/lightning-onion v1.4.1 // indirect
 	github.com/lightningnetwork/lnd/actor v0.0.9 // indirect
 	github.com/lightningnetwork/lnd/healthcheck v1.3.0 // indirect
@@ -232,3 +232,25 @@ replace github.com/prometheus/common => github.com/prometheus/common v0.66.1
 
 // Note this is a temporary replace and will be removed when taprpc is tagged.
 replace github.com/lightninglabs/taproot-assets/taprpc => ./taprpc
+
+replace github.com/lightningnetwork/lnd => github.com/GeorgeTsagk/lnd v0.0.0-20261224094322-9523ebc94510
+
+replace github.com/lightningnetwork/lnd/sqldb => github.com/GeorgeTsagk/lnd/sqldb v0.0.0-20261224094322-9523ebc94510
+
+replace github.com/lightningnetwork/lnd/tlv => github.com/GeorgeTsagk/lnd/tlv v0.0.0-20261224094322-9523ebc94510
+
+replace github.com/lightningnetwork/lnd/cert => github.com/GeorgeTsagk/lnd/cert v0.0.0-20261224094322-9523ebc94510
+
+replace github.com/lightningnetwork/lnd/clock => github.com/GeorgeTsagk/lnd/clock v0.0.0-20261224094322-9523ebc94510
+
+replace github.com/lightningnetwork/lnd/healthcheck => github.com/GeorgeTsagk/lnd/healthcheck v0.0.0-20261224094322-9523ebc94510
+
+replace github.com/lightningnetwork/lnd/kvdb => github.com/GeorgeTsagk/lnd/kvdb v0.0.0-20261224094322-9523ebc94510
+
+replace github.com/lightningnetwork/lnd/queue => github.com/GeorgeTsagk/lnd/queue v0.0.0-20261224094322-9523ebc94510
+
+replace github.com/lightningnetwork/lnd/tor => github.com/GeorgeTsagk/lnd/tor v0.0.0-20261224094322-9523ebc94510
+
+replace github.com/lightningnetwork/lnd/actor => github.com/GeorgeTsagk/lnd/actor v0.0.0-20261224094322-9523ebc94510
+
+replace github.com/lightningnetwork/lnd/fn/v2 => github.com/GeorgeTsagk/lnd/fn/v2 v2.0.0-20261224094322-9523ebc94510

@@ -530,6 +530,8 @@ type pendingAssetFunding struct {
 
 	stxoFeatures STXOFeatures
 
+	sigHashDefault bool
+
 	amt uint64
 
 	pushAmt btcutil.Amount
@@ -705,8 +707,8 @@ func newCommitBlobAndLeaves(pendingFunding *pendingAssetFunding,
 	lndOpenChan lnwallet.AuxChanState, assetOpenChan *cmsg.OpenChannel,
 	keyRing lntypes.Dual[lnwallet.CommitmentKeyRing],
 	whoseCommit lntypes.ChannelParty,
-	stxoFeatures STXOFeatures) ([]byte, lnwallet.CommitAuxLeaves,
-	error) {
+	stxoFeatures STXOFeatures, sigHashDefault bool) ([]byte,
+	lnwallet.CommitAuxLeaves, error) {
 
 	chanAssets := assetOpenChan.FundedAssets.Val.Outputs
 
@@ -770,7 +772,7 @@ func newCommitBlobAndLeaves(pendingFunding *pendingAssetFunding,
 	fakePrevState := cmsg.NewCommitment(
 		localAssets, remoteAssets, nil, nil, lnwallet.CommitAuxLeaves{},
 		stxoFeatures.STXO, stxoFeatures.Spender,
-		stxoFeatures.SplitTreeV1,
+		stxoFeatures.SplitTreeV1, cmsg.SigHashAll,
 	)
 
 	// Just like above, we don't have a real HTLC view here, so we'll pass
@@ -783,7 +785,7 @@ func newCommitBlobAndLeaves(pendingFunding *pendingAssetFunding,
 		fakePrevState, lndOpenChan, assetOpenChan, whoseCommit,
 		localSatBalance, remoteSatBalance, fakeView,
 		pendingFunding.chainParams, keyRing.GetForParty(whoseCommit),
-		stxoFeatures,
+		stxoFeatures, sigHashDefault,
 	)
 	if err != nil {
 		return nil, lnwallet.CommitAuxLeaves{}, err
@@ -826,14 +828,14 @@ func (p *pendingAssetFunding) toAuxFundingDesc(req *bindFundingReq,
 	// This will be the information for the very first state (state 0).
 	localCommitBlob, localAuxLeaves, err := newCommitBlobAndLeaves(
 		p, req.openChan, openChanDesc, req.keyRing, lntypes.Local,
-		p.stxoFeatures,
+		p.stxoFeatures, p.sigHashDefault,
 	)
 	if err != nil {
 		return nil, err
 	}
 	remoteCommitBlob, remoteAuxLeaves, err := newCommitBlobAndLeaves(
 		p, req.openChan, openChanDesc, req.keyRing, lntypes.Remote,
-		p.stxoFeatures,
+		p.stxoFeatures, p.sigHashDefault,
 	)
 	if err != nil {
 		return nil, err
@@ -2164,6 +2166,9 @@ func (f *FundingController) processFundingReq(fundingFlows fundingFlowIndex,
 	stxoFeatures := NewSTXOFeatures(features)
 
 	fundingState.stxoFeatures = stxoFeatures
+	fundingState.sigHashDefault = features.HasFeature(
+		tapfeatures.DeterministicHTLCsOptional,
+	)
 
 	// Now that we know the final funding asset root along with the splits,
 	// we can derive the tapscript root that'll be used alongside the

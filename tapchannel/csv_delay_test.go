@@ -94,7 +94,7 @@ func newSecondLevelCsvSetup(t *testing.T) *secondLevelCsvSetup {
 	outgoingHtlcs[htlcIndex] = htlcOutputs
 	com := cmsg.NewCommitment(
 		nil, nil, outgoingHtlcs, nil, lnwallet.CommitAuxLeaves{}, false,
-		false, false,
+		false, false, cmsg.SigHashAll,
 	)
 
 	return &secondLevelCsvSetup{
@@ -158,7 +158,7 @@ func signSecondLevel(t *testing.T, s *secondLevelCsvSetup,
 
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
 		testChainParams, chainState, whoseCommit, s.commitTx, s.keyRing,
-		s.htlcOutputs, baseJob, htlcTimeout, s.htlcIndex,
+		s.htlcOutputs, baseJob, htlcTimeout, s.htlcIndex, false,
 	)
 	require.NoError(t, err)
 	require.Len(t, vPackets, 1)
@@ -218,8 +218,10 @@ func secondLevelVerifyJob(s *secondLevelCsvSetup,
 				HtlcIndex: s.htlcIndex,
 				EntryType: lnwallet.Add,
 			},
-			Incoming:   false,
-			CommitBlob: lfn.Some(s.commitBlob),
+			Incoming:    false,
+			CommitBlob:  lfn.Some(s.commitBlob),
+			WhoseCommit: lntypes.Local,
+			HtlcTimeout: lfn.Some(s.timeout),
 		},
 	}
 }

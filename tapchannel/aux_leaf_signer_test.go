@@ -476,7 +476,7 @@ func htlcVerifyJob(t *testing.T, numSigs int) (*wire.MsgTx,
 
 	com := cmsg.NewCommitment(
 		nil, nil, outgoingHtlcs, nil, lnwallet.CommitAuxLeaves{}, false,
-		false, false,
+		false, false, cmsg.SigHashAll,
 	)
 
 	sigs := make([]*cmsg.AssetSig, numSigs)
@@ -679,7 +679,7 @@ func TestVerifyHtlcSignatureMultiAsset(t *testing.T) {
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
 		testChainParams, chanState, lntypes.Local, &commitTx, keyRing,
 		htlcOutputs, baseJob, fn.Some(baseJob.HTLC.Timeout),
-		baseJob.HTLC.HtlcIndex,
+		baseJob.HTLC.HtlcIndex, false,
 	)
 	require.NoError(t, err)
 	require.Len(t, vPackets, len(htlcOutputs))
@@ -743,4 +743,133 @@ func TestVerifyHtlcSignatureMultiAsset(t *testing.T) {
 		testChainParams, chanState, &commitTx, keyRing, sigs,
 		htlcOutputs, baseJob,
 	), "signature verification failed")
+}
+
+// TestSecondLevelPacketsLockTime pins the semantics of the HtlcTimeout job
+// field: the second-level packets carry a locktime exactly when the job says
+// so, and None means NO locktime. The revocation flow deliberately sends
+// None for success-path signatures (the canonical success transition has no
+// locktime), so the packet builder must never re-derive a timeout from the
+// HTLC direction; doing so would make signing and verification agree with
+// each other while diverging from the transition the sweeper later
+// reconstructs on the breach path.
+func TestSecondLevelPacketsLockTime(t *testing.T) {
+	privKey := test.RandPrivKey()
+
+	keyRing := lndmock.RandCommitmentKeyRing(t)
+	keyRing.RemoteHtlcKey = privKey.PubKey()
+
+	commitTx := randProof(t).AnchorTx
+
+	groupKey := &asset.GroupKey{
+		GroupPubKey: *test.RandPubKey(t),
+	}
+	assetID, p := htlcGroupProof(t, groupKey, commitTx)
+	htlcOutputs := []*cmsg.AssetOutput{
+		cmsg.NewAssetOutput(assetID, p.Asset.Amount, *p),
+	}
+
+	// An incoming HTLC: the legacy CommitSig-time convention would have
+	// derived a timeout for it, which is exactly what the explicit None
+	// must override on the revocation success path.
+	baseJob := lnwallet.BaseAuxJob{
+		KeyRing:  keyRing,
+		Incoming: true,
+		HTLC: lnwallet.AuxHtlcDescriptor{
+			HtlcIndex: 0,
+			Timeout:   800_000,
+			Amount:    lnwire.NewMSatFromSatoshis(354),
+			EntryType: lnwallet.Add,
+		},
+	}
+
+	// HtlcTimeout of None must yield packets with no locktime.
+	vPackets, err := htlcSecondLevelPacketsFromCommit(
+		testChainParams, chanState, lntypes.Local, &commitTx, keyRing,
+		htlcOutputs, baseJob, fn.None[uint32](),
+		baseJob.HTLC.HtlcIndex, false,
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, vPackets)
+	for _, vPkt := range vPackets {
+		for _, vOut := range vPkt.Outputs {
+			require.EqualValues(t, 0, vOut.LockTime,
+				"None timeout must not produce a locktime")
+		}
+	}
+
+	// An explicit timeout must be carried through verbatim.
+	vPackets, err = htlcSecondLevelPacketsFromCommit(
+		testChainParams, chanState, lntypes.Local, &commitTx, keyRing,
+		htlcOutputs, baseJob, fn.Some(baseJob.HTLC.Timeout),
+		baseJob.HTLC.HtlcIndex, false,
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, vPackets)
+	for _, vPkt := range vPackets {
+		for _, vOut := range vPkt.Outputs {
+			require.EqualValues(
+				t, baseJob.HTLC.Timeout, vOut.LockTime,
+				"explicit timeout must be carried through",
+			)
+		}
+	}
+}
+
+// TestSecondLevelSigHashTypeFollowsMode asserts that the sighash type a peer
+// may use for its second-level signatures follows the mode of the commitment.
+// For a commitment built with deterministic HTLCs the second-level
+// transactions are signed with SIGHASH_DEFAULT, so that is the only type
+// accepted, and the channel-standard SIGHASH_SINGLE|SIGHASH_ANYONECANPAY that
+// every other commitment requires is rejected, although the signature itself
+// is valid.
+func TestSecondLevelSigHashTypeFollowsMode(t *testing.T) {
+	t.Parallel()
+
+	for _, incoming := range []bool{false, true} {
+		s := newSighashTestSetup(t, incoming, 1)
+
+		// Mark the commitment as built with deterministic HTLCs.
+		var com cmsg.Commitment
+		require.NoError(t, com.Decode(bytes.NewReader(s.commitBlob)))
+		com.SigHashDefault = tlv.NewPrimitiveRecord[tlv.TlvType6](true)
+		s.commitBlob = com.Bytes()
+
+		// The second-level packets of such a commitment account for
+		// the CPFP anchor of the second-level transaction.
+		var htlcTimeout fn.Option[uint32]
+		if !incoming {
+			htlcTimeout = fn.Some(s.timeout)
+		}
+		vPackets, err := htlcSecondLevelPacketsFromCommit(
+			testChainParams, chanState, lntypes.Local, s.commitTx,
+			s.keyRing, s.htlcOutputs, s.baseJob(), htlcTimeout,
+			s.htlcIndex, true,
+		)
+		require.NoError(t, err)
+		require.Len(t, vPackets, 1)
+
+		defaultJob := s.verifyJob(s.assetSig(
+			t, vPackets[0], txscript.SigHashDefault,
+			s.remoteHtlcPriv,
+		))
+		err = VerifySecondLevelSigs(
+			testChainParams, chanState, s.commitTx,
+			[]lnwallet.AuxVerifyJob{defaultJob},
+		)
+		require.NoError(t, err, "incoming=%v", incoming)
+
+		legacyJob := s.verifyJob(s.assetSig(
+			t, vPackets[0], secondLevelSigHashType,
+			s.remoteHtlcPriv,
+		))
+		err = VerifySecondLevelSigs(
+			testChainParams, chanState, s.commitTx,
+			[]lnwallet.AuxVerifyJob{legacyJob},
+		)
+		require.ErrorContains(
+			t, err, "unexpected sighash type", "incoming=%v",
+			incoming,
+		)
+	}
 }

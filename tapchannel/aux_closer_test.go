@@ -80,7 +80,7 @@ func remoteCloseVPackets(channel *oneSidedChannel,
 	remoteAssets := []*tapchannelmsg.AssetOutput{channel.assetOutput}
 	commitState := tapchannelmsg.NewCommitment(
 		nil, remoteAssets, nil, nil, lnwallet.CommitAuxLeaves{}, false,
-		false, false,
+		false, false, tapchannelmsg.SigHashAll,
 	)
 
 	return CommitmentToPackets(

@@ -1,6 +1,7 @@
 package taprootassets
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"github.com/lightninglabs/taproot-assets/tapchannel"
 	cmsg "github.com/lightninglabs/taproot-assets/tapchannelmsg"
 	"github.com/lightninglabs/taproot-assets/tapconfig"
+	"github.com/lightninglabs/taproot-assets/tapfeatures"
 	"github.com/lightninglabs/taproot-assets/taprpc"
 	"github.com/lightningnetwork/lnd/build"
 	"github.com/lightningnetwork/lnd/channeldb"
@@ -1086,20 +1088,20 @@ func (s *Server) FetchLeavesFromCommit(chanState lnwl.AuxChanState,
 //
 // NOTE: This method is part of the lnwallet.AuxLeafStore interface.
 func (s *Server) FetchLeavesFromRevocation(
-	r *channeldb.RevocationLog) lfn.Result[lnwl.CommitDiffAuxResult] {
+	req lnwl.RevocationLeavesReq) lfn.Result[lnwl.CommitDiffAuxResult] {
 
 	srvrLog.Debugf("FetchLeavesFromRevocation called, ourBalance=%v, "+
-		"teirBalance=%v, numHtlcs=%d", r.OurBalance, r.TheirBalance,
-		len(r.HTLCEntries))
+		"teirBalance=%v, numHtlcs=%d", req.Revocation.OurBalance,
+		req.Revocation.TheirBalance, len(req.Revocation.HTLCEntries))
 
 	// Record the HTLC set of this revoked commitment, so the aux
 	// sweeper can derive exclusion proofs for plain BTC-only HTLC
 	// outputs when importing the revoked commitment transaction.
-	tapchannel.StashRevokedHtlcs(s.htlcStash, r)
+	tapchannel.StashRevokedHtlcs(s.htlcStash, req.Revocation)
 
 	// The aux leaf creator is fully stateless, and we don't need to wait
 	// for the server to be started before being able to use it.
-	return tapchannel.FetchLeavesFromRevocation(r)
+	return tapchannel.FetchLeavesFromRevocation(req, s.chainParams)
 }
 
 // ApplyHtlcView serves as the state transition function for the custom
@@ -1245,15 +1247,76 @@ func (s *Server) VerifySecondLevelSigs(chanState lnwl.AuxChanState,
 	)
 }
 
-// HtlcSigHashType returns the sighash type the second-level HTLC transactions
-// of a channel should use, if it differs from the standard sighash flags of
-// the channel type. Asset channels always use the standard flags, as the
-// second-level HTLC signatures must use them (see the tapchannel package), so
-// this never asks for another type.
+// HtlcSigHashType returns the sighash type to use for HTLC second-level
+// transactions for the given channel. The request carries either a ChanID
+// (for live feature-negotiation lookups on new commitments) or a CommitBlob
+// (for existing commitments), or both.
+//
+// When a ChanID is present and the server is configured, the live negotiated
+// features are checked first. The CommitBlob is used as a fallback (or as
+// the sole source when no ChanID is provided).
 //
 // NOTE: This method is part of the lnwallet.AuxSigner interface.
 func (s *Server) HtlcSigHashType(
-	_ lnwl.HtlcSigHashReq) lfn.Option[txscript.SigHashType] {
+	req lnwl.HtlcSigHashReq) lfn.Option[txscript.SigHashType] {
+
+	// If a ChanID was provided and the server is fully configured,
+	// check live feature negotiation state first.
+	if req.ChanID.IsSome() && s != nil && s.cfg != nil &&
+		s.cfg.AuxChanNegotiator != nil {
+
+		chanID := req.ChanID.UnwrapOr(lnwire.ChannelID{})
+
+		features := s.cfg.AuxChanNegotiator.GetChannelFeatures(
+			chanID,
+		)
+
+		hasSigHashDefault := features.HasFeature(
+			tapfeatures.DeterministicHTLCsOptional,
+		)
+
+		srvrLog.Debugf("HtlcSigHashType called for "+
+			"chan_id=%x, "+
+			"deterministic_htlcs_negotiated=%v",
+			chanID[:], hasSigHashDefault)
+
+		if hasSigHashDefault {
+			return lfn.Some(txscript.SigHashDefault)
+		}
+	}
+
+	// Fall back to the commitment blob cache.
+	return s.htlcSigHashFromBlob(req.CommitBlob)
+}
+
+// htlcSigHashFromBlob decodes the commitment blob and checks the cached
+// SigHashDefault flag. This is used for existing commitments (breach,
+// resolution) where the blob is the source of truth, and as a fallback
+// during startup when the peer hasn't reconnected yet.
+func (s *Server) htlcSigHashFromBlob(
+	commitBlob lfn.Option[tlv.Blob]) lfn.Option[txscript.SigHashType] {
+
+	blob, err := commitBlob.UnwrapOrErr(
+		fmt.Errorf("no commit blob"),
+	)
+	if err != nil {
+		return lfn.None[txscript.SigHashType]()
+	}
+
+	var c cmsg.Commitment
+	if decErr := c.Decode(bytes.NewReader(blob)); decErr != nil {
+		srvrLog.Errorf("HtlcSigHashType: unable to decode "+
+			"commit blob (%d bytes): %v", len(blob), decErr)
+
+		return lfn.None[txscript.SigHashType]()
+	}
+
+	if c.SigHashDefault.Val {
+		srvrLog.Debugf("HtlcSigHashType: using cached " +
+			"SigHashDefault from commit blob")
+
+		return lfn.Some(txscript.SigHashDefault)
+	}
 
 	return lfn.None[txscript.SigHashType]()
 }

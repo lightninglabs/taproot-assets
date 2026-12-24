@@ -86,7 +86,7 @@ func testReadChannelCustomData(t *testing.T, stxo, spender,
 		}, map[input.HtlcIndex][]*AssetOutput{
 			2: {output4},
 		}, lnwallet.CommitAuxLeaves{},
-		stxo, spender, splitTreeV1,
+		stxo, spender, splitTreeV1, SigHashAll,
 	)
 
 	fundingBlob := fundingState.Bytes()
@@ -197,18 +197,22 @@ func TestReadBalanceCustomData(t *testing.T) {
 	openChannel1 := NewCommitment(
 		[]*AssetOutput{output1}, []*AssetOutput{output2}, nil, nil,
 		lnwallet.CommitAuxLeaves{}, false, false, false,
+		SigHashAll,
 	)
 	openChannel2 := NewCommitment(
 		[]*AssetOutput{output2}, []*AssetOutput{output3}, nil, nil,
 		lnwallet.CommitAuxLeaves{}, false, false, false,
+		SigHashAll,
 	)
 	pendingChannel1 := NewCommitment(
 		[]*AssetOutput{output3}, nil, nil, nil,
 		lnwallet.CommitAuxLeaves{}, false, false, false,
+		SigHashAll,
 	)
 	pendingChannel2 := NewCommitment(
 		nil, []*AssetOutput{output1}, nil, nil,
 		lnwallet.CommitAuxLeaves{}, false, false, false,
+		SigHashAll,
 	)
 
 	var customChannelData bytes.Buffer

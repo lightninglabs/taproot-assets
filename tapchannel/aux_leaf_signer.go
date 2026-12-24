@@ -34,13 +34,28 @@ import (
 // shutdownErr is used in multiple spots when exiting the sig batch processor.
 var shutdownErr = fmt.Errorf("tapd is shutting down")
 
-// secondLevelSigHashType is the sighash type all second-level HTLC signatures
-// must use. lnd generates and sweeps second-level HTLC transactions with this
+// secondLevelSigHashType is the sighash type the second-level HTLC signatures
+// of a commitment must use, unless the commitment was built with deterministic
+// HTLCs. lnd generates and sweeps second-level HTLC transactions with this
 // type. The sweep path re-encodes the peer's sig by appending its stored
-// sighash byte, so any other value (notably SIGHASH_DEFAULT, 0x00) would
-// produce an invalid witness element at force close.
+// sighash byte, so any other value would produce an invalid witness element at
+// force close.
 const secondLevelSigHashType = txscript.SigHashSingle |
 	txscript.SigHashAnyOneCanPay
+
+// expectedSecondLevelSigHashType returns the sighash type the second-level
+// HTLC signatures of a commitment must use. With deterministic HTLCs the
+// second-level transactions are signed with SIGHASH_DEFAULT, in every other
+// case with secondLevelSigHashType. The peer does not get to pick: a signature
+// with the other type would not fit the transaction lnd builds for the mode
+// of the commitment.
+func expectedSecondLevelSigHashType(sigHashDefault bool) txscript.SigHashType {
+	if sigHashDefault {
+		return txscript.SigHashDefault
+	}
+
+	return secondLevelSigHashType
+}
 
 // VirtualPacketSigner is an interface that can be used to sign virtual packets.
 type VirtualPacketSigner interface {
@@ -191,17 +206,19 @@ func VerifySecondLevelSigs(chainParams *address.ChainParams,
 	for idx := range verifyJobs {
 		verifyJob := verifyJobs[idx]
 
-		// If there is no signature blob, this isn't a custom channel.
-		if verifyJob.SigBlob.IsNone() {
-			continue
-		}
-
-		assetSigs, err := cmsg.DecodeAssetSigListRecord(
-			verifyJob.SigBlob.UnsafeFromSome(),
-		)
-		if err != nil {
-			return fmt.Errorf("error decoding asset sig list "+
-				"record: %w", err)
+		// Decode the signature blob if there is one. Whether its
+		// absence is acceptable is decided below, once we know if
+		// the HTLC carries assets.
+		var assetSigs *cmsg.AssetSigListRecord
+		if verifyJob.SigBlob.IsSome() {
+			var err error
+			assetSigs, err = cmsg.DecodeAssetSigListRecord(
+				verifyJob.SigBlob.UnsafeFromSome(),
+			)
+			if err != nil {
+				return fmt.Errorf("error decoding asset sig "+
+					"list record: %w", err)
+			}
 		}
 
 		// If there is no commit blob, this isn't a custom channel.
@@ -237,14 +254,32 @@ func VerifySecondLevelSigs(chainParams *address.ChainParams,
 			continue
 		}
 
+		// An asset HTLC owes a signature. The caller hands us a job
+		// for every HTLC, signed or not, precisely because only we
+		// can tell which ones carry assets. A peer that leaves the
+		// signature out must not get away with it: without it we
+		// could not build the second-level asset transition of this
+		// HTLC, on our own commitment or after a breach of theirs.
+		if assetSigs == nil {
+			return fmt.Errorf("missing second level sig for asset "+
+				"HTLC (idx=%d htlcIdx=%d incoming=%v "+
+				"whoseCommit=%v)", idx,
+				verifyJob.HTLC.HtlcIndex, verifyJob.Incoming,
+				verifyJob.WhoseCommit)
+		}
+
 		err = verifyHtlcSignature(
 			chainParams, chanState, commitTx,
 			verifyJobs[idx].KeyRing, assetSigs.Sigs, htlcOutputs,
 			verifyJobs[idx].BaseAuxJob,
 		)
 		if err != nil {
-			return fmt.Errorf("error verifying second level sig: "+
-				"%w", err)
+			return fmt.Errorf("error verifying second "+
+				"level sig (idx=%d htlcIdx=%d "+
+				"incoming=%v whoseCommit=%v): %w",
+				idx, verifyJob.HTLC.HtlcIndex,
+				verifyJob.Incoming,
+				verifyJob.WhoseCommit, err)
 		}
 	}
 
@@ -369,21 +404,30 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 	keyRing lnwallet.CommitmentKeyRing, sigs []*cmsg.AssetSig,
 	htlcOutputs []*cmsg.AssetOutput, baseJob lnwallet.BaseAuxJob) error {
 
-	// If we're validating a signature for an outgoing HTLC, then it's an
-	// outgoing HTLC for the remote party, so we'll need to sign it with the
-	// proper lock time.
-	var htlcTimeout fn.Option[uint32]
-	if !baseJob.Incoming {
-		htlcTimeout = fn.Some(baseJob.HTLC.Timeout)
-	}
+	// The job carries the timeout to use explicitly: lnd sets it for both
+	// the CommitSig flow and the revocation flow, from the second-level
+	// path the signature is for. We must NOT re-derive it from the
+	// direction here: the two flows sign for opposite commitments, so the
+	// same direction means the timeout path in one and the success path
+	// (which has no locktime) in the other.
+	htlcTimeout := fn.None[uint32]()
+	baseJob.HtlcTimeout.WhenSome(func(v uint32) {
+		htlcTimeout = fn.Some(v)
+	})
 
-	// We are always verifying the signature of the remote party, which
-	// are for our commitment transaction.
-	const whoseCommit = lntypes.Local
+	// The job states whose commitment the signature is for. For the
+	// CommitSig flow that is ours, as we verify the signatures of the
+	// remote party. For the revocation flow it is the commitment of the
+	// remote party.
+	whoseCommit := baseJob.WhoseCommit
+
+	sigHashDefault := sigHashDefaultFromCommitBlob(baseJob.CommitBlob)
+	expectedSigHashType := expectedSecondLevelSigHashType(sigHashDefault)
 
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
 		chainParams, chanState, whoseCommit, commitTx, baseJob.KeyRing,
 		htlcOutputs, baseJob, htlcTimeout, baseJob.HTLC.HtlcIndex,
+		sigHashDefault,
 	)
 	if err != nil {
 		return fmt.Errorf("error generating second level packets: %w",
@@ -432,8 +476,10 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 				"verify second level: %w", err)
 		}
 
+		wsToSign := htlcScript.WitnessScriptToSign()
+
 		leafToVerify := txscript.TapLeaf{
-			Script:      htlcScript.WitnessScriptToSign(),
+			Script:      wsToSign,
 			LeafVersion: txscript.BaseLeafVersion,
 		}
 		validator := &schnorrSigValidator{
@@ -449,10 +495,11 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 		const virtualInputIdx = 0
 
 		sigHashType := txscript.SigHashType(sig.SigHashType.Val)
-		if sigHashType != secondLevelSigHashType {
+		if sigHashType != expectedSigHashType {
 			return fmt.Errorf("unexpected sighash type %v for "+
-				"second level sig for asset ID %v", sigHashType,
-				vIn.PrevID.ID)
+				"second level sig for asset ID %v, expected %v",
+				sigHashType, vIn.PrevID.ID,
+				expectedSigHashType)
 		}
 
 		err = validator.validateSchnorrSig(
@@ -471,52 +518,70 @@ func verifyHtlcSignature(chainParams *address.ChainParams,
 // applySignDescToVIn applies the sign descriptor to the virtual input. This
 // entails updating all the input bip32, taproot, and witness fields with the
 // information from the sign descriptor. This function returns the public key
-// that should be used to verify the generated signature, and also the leaf to
-// be signed.
+// that should be used to verify the generated signature. For scriptspend, it
+// also returns the leaf to be signed. For breach scenarios (keyspend), the
+// leaf will be empty.
+//
+// The isBreach parameter must be true when the input is spent as part of a
+// breach (justice) key spend: the signer then derives the signing key by
+// applying both the revocation DoubleTweak and the HTLC index SingleTweak,
+// and no leaf script is attached to the input. Callers supply this from the
+// sweep descriptor context (the resolution type, equivalently the absence of
+// a control block), so there is a single source of truth for the decision
+// rather than re-deriving it here from tweak presence.
 func applySignDescToVIn(signDesc input.SignDescriptor, vIn *tappsbt.VInput,
-	chainParams *address.ChainParams,
-	tapscriptRoot []byte) (btcec.PublicKey, txscript.TapLeaf) {
+	chainParams *address.ChainParams, tapscriptRoot []byte,
+	isBreach bool) (btcec.PublicKey, txscript.TapLeaf) {
 
-	leafToSign := txscript.TapLeaf{
-		Script:      signDesc.WitnessScript,
-		LeafVersion: txscript.BaseLeafVersion,
-	}
-	vIn.TaprootLeafScript = []*psbt.TaprootTapLeafScript{
-		{
-			Script:      leafToSign.Script,
-			LeafVersion: leafToSign.LeafVersion,
-		},
-	}
+	var leafToSign txscript.TapLeaf
 
+	// Set up derivation paths for the key.
 	deriv, trDeriv := tappsbt.Bip32DerivationFromKeyDesc(
 		signDesc.KeyDesc, chainParams.HDCoinType,
 	)
 	vIn.Bip32Derivation = []*psbt.Bip32Derivation{deriv}
-	vIn.TaprootBip32Derivation = []*psbt.TaprootBip32Derivation{
-		trDeriv,
+	vIn.TaprootBip32Derivation = []*psbt.TaprootBip32Derivation{trDeriv}
+
+	if !isBreach {
+		// For normal sweeps (scriptspend), set up the leaf script.
+		leafToSign = txscript.TapLeaf{
+			Script:      signDesc.WitnessScript,
+			LeafVersion: txscript.BaseLeafVersion,
+		}
+		vIn.TaprootLeafScript = []*psbt.TaprootTapLeafScript{
+			{
+				Script:      leafToSign.Script,
+				LeafVersion: leafToSign.LeafVersion,
+			},
+		}
+		vIn.TaprootBip32Derivation[0].LeafHashes = [][]byte{
+			fn.ByteSlice(leafToSign.TapHash()),
+		}
 	}
-	vIn.TaprootBip32Derivation[0].LeafHashes = [][]byte{
-		fn.ByteSlice(leafToSign.TapHash()),
-	}
+
 	vIn.SighashType = signDesc.HashType
 	vIn.TaprootMerkleRoot = tapscriptRoot
 
-	// Apply single or double tweaks if present in the sign
-	// descriptor. At the same time, we apply the tweaks to a copy
-	// of the public key, so we can validate the produced signature.
+	// Apply single or double tweaks if present in the sign descriptor. At
+	// the same time, we apply the tweaks to a copy of the public key, so we
+	// can validate the produced signature.
+	//
+	// For breach scenarios, both DoubleTweak and SingleTweak are present
+	// and both are added to the PSBT unknowns keyed by their type. Two
+	// distinct lnd signer paths consume this pair and BOTH must combine
+	// them (double/revocation first, then single/HTLC index, since
+	// DeriveRevocationPrivKey hashes its input key and the operations do
+	// not commute): maybeTweakPrivKey in lnwallet/btcwallet/signer.go
+	// (local signer, reads the SignDescriptor fields) and
+	// maybeTweakPrivKeyPsbt in lnwallet/btcwallet/psbt.go (remote
+	// signer, reads these unknowns). The verification public key derived
+	// below applies the same order.
+	//
+	// For normal force closes, only one tweak is present at a time.
 	signingKey := signDesc.KeyDesc.PubKey
-	if len(signDesc.SingleTweak) > 0 {
-		key := btcwallet.PsbtKeyTypeInputSignatureTweakSingle
-		vIn.Unknowns = append(vIn.Unknowns, &psbt.Unknown{
-			Key:   key,
-			Value: signDesc.SingleTweak,
-		})
 
-		signingKey = input.TweakPubKeyWithTweak(
-			signingKey, signDesc.SingleTweak,
-		)
-	}
-	if signDesc.DoubleTweak != nil {
+	if isBreach {
+		// Breach scenario: set both tweaks in PSBT unknowns.
 		key := btcwallet.PsbtKeyTypeInputSignatureTweakDouble
 		vIn.Unknowns = append(vIn.Unknowns, &psbt.Unknown{
 			Key:   key,
@@ -526,6 +591,41 @@ func applySignDescToVIn(signDesc input.SignDescriptor, vIn *tappsbt.VInput,
 		signingKey = input.DeriveRevocationPubkey(
 			signingKey, signDesc.DoubleTweak.PubKey(),
 		)
+
+		key = btcwallet.PsbtKeyTypeInputSignatureTweakSingle
+		vIn.Unknowns = append(vIn.Unknowns, &psbt.Unknown{
+			Key:   key,
+			Value: signDesc.SingleTweak,
+		})
+
+		signingKey = input.TweakPubKeyWithTweak(
+			signingKey, signDesc.SingleTweak,
+		)
+	} else {
+		// Normal force close: Apply tweaks in the original order.
+		// Apply SingleTweak first (if present), then DoubleTweak.
+		if len(signDesc.SingleTweak) > 0 {
+			key := btcwallet.PsbtKeyTypeInputSignatureTweakSingle
+			vIn.Unknowns = append(vIn.Unknowns, &psbt.Unknown{
+				Key:   key,
+				Value: signDesc.SingleTweak,
+			})
+
+			signingKey = input.TweakPubKeyWithTweak(
+				signingKey, signDesc.SingleTweak,
+			)
+		}
+		if signDesc.DoubleTweak != nil {
+			key := btcwallet.PsbtKeyTypeInputSignatureTweakDouble
+			vIn.Unknowns = append(vIn.Unknowns, &psbt.Unknown{
+				Key:   key,
+				Value: signDesc.DoubleTweak.Serialize(),
+			})
+
+			signingKey = input.DeriveRevocationPubkey(
+				signingKey, signDesc.DoubleTweak.PubKey(),
+			)
+		}
 	}
 
 	return *signingKey, leafToSign
@@ -538,22 +638,24 @@ func (s *AuxLeafSigner) generateHtlcSignature(chanState lnwallet.AuxChanState,
 	signDesc input.SignDescriptor,
 	baseJob lnwallet.BaseAuxJob) (lnwallet.AuxSigJobResp, error) {
 
-	// If we're generating a signature for an incoming HTLC, then it's an
-	// outgoing HTLC for the remote party, so we'll need to sign it with the
-	// proper lock time.
-	var htlcTimeout fn.Option[uint32]
-	if baseJob.Incoming {
-		htlcTimeout = fn.Some(baseJob.HTLC.Timeout)
-	}
+	// The job carries the timeout to use explicitly (see
+	// verifyHtlcSignature for why it must not be re-derived from the
+	// HTLC direction here).
+	htlcTimeout := fn.None[uint32]()
+	baseJob.HtlcTimeout.WhenSome(func(v uint32) {
+		htlcTimeout = fn.Some(v)
+	})
 
-	// We are always signing the commitment transaction of the remote party,
-	// which is why we set whoseCommit to remote.
-	const whoseCommit = lntypes.Remote
+	// The job states whose commitment we are signing for. For the
+	// CommitSig flow that is the commitment of the remote party, for the
+	// revocation flow it is our own.
+	whoseCommit := baseJob.WhoseCommit
 
 	vPackets, err := htlcSecondLevelPacketsFromCommit(
 		s.cfg.ChainParams, chanState, whoseCommit, commitTx,
 		baseJob.KeyRing, htlcOutputs, baseJob, htlcTimeout,
 		baseJob.HTLC.HtlcIndex,
+		sigHashDefaultFromCommitBlob(baseJob.CommitBlob),
 	)
 	if err != nil {
 		return lnwallet.AuxSigJobResp{}, fmt.Errorf("error generating "+
@@ -578,6 +680,7 @@ func (s *AuxLeafSigner) generateHtlcSignature(chanState lnwallet.AuxChanState,
 
 		signingKey, leafToSign := applySignDescToVIn(
 			signDesc, vIn, s.cfg.ChainParams, tapscriptRoot,
+			false,
 		)
 
 		// We can now sign this virtual packet, as we've given the
@@ -639,13 +742,13 @@ func htlcSecondLevelPacketsFromCommit(chainParams *address.ChainParams,
 	chanState lnwallet.AuxChanState, whoseCommit lntypes.ChannelParty,
 	commitTx *wire.MsgTx, keyRing lnwallet.CommitmentKeyRing,
 	htlcOutputs []*cmsg.AssetOutput, baseJob lnwallet.BaseAuxJob,
-	htlcTimeout fn.Option[uint32],
-	htlcIndex uint64) ([]*tappsbt.VPacket, error) {
+	htlcTimeout fn.Option[uint32], htlcIndex uint64,
+	addAnchor bool) ([]*tappsbt.VPacket, error) {
 
 	packets, _, err := CreateSecondLevelHtlcPackets(
 		chanState, whoseCommit, commitTx,
 		baseJob.HTLC.Amount.ToSatoshis(), keyRing, chainParams,
-		htlcOutputs, htlcTimeout, htlcIndex,
+		htlcOutputs, htlcTimeout, htlcIndex, addAnchor,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("error creating second level HTLC "+
@@ -653,6 +756,25 @@ func htlcSecondLevelPacketsFromCommit(chainParams *address.ChainParams,
 	}
 
 	return packets, nil
+}
+
+// sigHashDefaultFromCommitBlob extracts the cached DeterministicHTLCs
+// flag from a commitment blob. Returns false when the blob is absent or
+// malformed (the safe default: no anchor on the 2nd-level tx).
+func sigHashDefaultFromCommitBlob(
+	blob lfn.Option[tlv.Blob]) bool {
+
+	raw, err := blob.UnwrapOrErr(fmt.Errorf("no commit blob"))
+	if err != nil {
+		return false
+	}
+
+	c, err := cmsg.DecodeCommitment(raw)
+	if err != nil {
+		return false
+	}
+
+	return c.SigHashDefault.Val
 }
 
 // schnorrSigValidator validates a single Schnorr signature against the given

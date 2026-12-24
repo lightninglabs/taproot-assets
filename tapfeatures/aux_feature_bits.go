@@ -61,6 +61,19 @@ const (
 	// the split commitment trees of an asset channel's transactions have
 	// BranchV1 branches.
 	SplitTreeV1Optional lnwire.FeatureBit = 11
+
+	// DeterministicHTLCsRequired is a feature bit that enables
+	// deterministic second-level HTLC transactions as a required
+	// feature. When negotiated, second-level HTLC transactions use
+	// SigHashDefault (making them fully deterministic), and the
+	// revoking party includes dual-path AuxSigs in RevokeAndAck
+	// so the honest party can reconstruct valid proofs for breach
+	// recovery.
+	DeterministicHTLCsRequired lnwire.FeatureBit = 12
+
+	// DeterministicHTLCsOptional is the optional variant of the
+	// deterministic HTLCs feature bit.
+	DeterministicHTLCsOptional lnwire.FeatureBit = 13
 )
 
 // featureNames keeps track of the string description of known features.
@@ -80,6 +93,9 @@ var featureNames = map[lnwire.FeatureBit]string{
 
 	SplitTreeV1Required: "split-tree-v1",
 	SplitTreeV1Optional: "split-tree-v1",
+
+	DeterministicHTLCsRequired: "deterministic-htlcs",
+	DeterministicHTLCsOptional: "deterministic-htlcs",
 }
 
 // ourFeatures returns a slice containing all of the locally supported features.
@@ -93,6 +109,7 @@ func ourFeatures() []lnwire.FeatureBit {
 		NegotiatedChanCfgOptional,
 		RbfCoopCloseOptional,
 		SplitTreeV1Required,
+		DeterministicHTLCsOptional,
 	}
 }
 
